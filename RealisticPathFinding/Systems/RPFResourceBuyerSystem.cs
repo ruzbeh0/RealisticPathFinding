@@ -1,1578 +1,1429 @@
-﻿// Decompiled with JetBrains decompiler
-// Type: Game.Simulation.RPFResourceBuyerSystem
-// Assembly: Game, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null
-// MVID: 3E88C96C-323D-452C-9A52-88722163A0A8
-// Assembly location: C:\Program Files (x86)\Steam\steamapps\common\Cities Skylines II\Cities2_Data\Managed\Game.dll
-
+#define UNITY_ASSERTIONS
+using System;
+using Game;
+using Game.Simulation;
+using RealisticPathFinding.Utils;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using Game.Areas;
 using Game.Buildings;
 using Game.Citizens;
 using Game.City;
 using Game.Common;
 using Game.Companies;
+using Game.Debug;
 using Game.Economy;
 using Game.Net;
 using Game.Objects;
 using Game.Pathfind;
 using Game.Prefabs;
+using Game.Reflection;
 using Game.Routes;
 using Game.Tools;
 using Game.Vehicles;
-using Game.Simulation;
-using System;
-using System.Runtime.CompilerServices;
 using Unity.Assertions;
 using Unity.Burst;
 using Unity.Burst.Intrinsics;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using Unity.Entities.Internal;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
-using Game;
+using UnityEngine.Scripting;
 
-#nullable disable
 namespace RealisticPathFinding.Systems
 {
 
 public partial class RPFResourceBuyerSystem : GameSystemBase
 {
-    private const int UPDATE_INTERVAL = 16 /*0x10*/;
-    private EntityQuery m_BuyerQuery;
-    private EntityQuery m_CarPrefabQuery;
-    private EntityQuery m_EconomyParameterQuery;
-    private EntityQuery m_ResidentPrefabQuery;
-    private EntityQuery m_PopulationQuery;
-    private EntityQuery m_TripPriorityParametersQuery;
-    private ComponentTypeSet m_PathfindTypes;
-    private EndFrameBarrier m_EndFrameBarrier;
-    private PathfindSetupSystem m_PathfindSetupSystem;
-    private ResourceSystem m_ResourceSystem;
-    private SimulationSystem m_SimulationSystem;
-    private TaxSystem m_TaxSystem;
-    private TimeSystem m_TimeSystem;
-    private CityConfigurationSystem m_CityConfigurationSystem;
-    private PersonalCarSelectData m_PersonalCarSelectData;
-    private CitySystem m_CitySystem;
-    private CityProductionStatisticSystem m_CityProductionStatisticSystem;
-    private NativeQueue<RPFResourceBuyerSystem.SalesEvent> m_SalesQueue;
-    private RPFResourceBuyerSystem.TypeHandle __TypeHandle;
+	[Flags]
+	private enum SaleFlags : byte
+	{
+		None = 0,
+		CommercialSeller = 1,
+		ImportFromOC = 2,
+		Virtual = 4
+	}
 
-    public override int GetUpdateInterval(SystemUpdatePhase phase) => 16 /*0x10*/;
+	private enum BuyerOutcome
+	{
+		CitizenSearchStarted,
+		CitizenSuccess,
+		CitizenInsufficientStock,
+		CitizenCantAfford,
+		CitizenPathfindFailed,
+		CitizenStaleDestination,
+		CitizenAtOutsideConnection,
+		CompanySearchStarted,
+		CompanySuccess,
+		CompanyInsufficientStock,
+		CompanyPathfindFailed,
+		CompanyStaleDestination,
+		Count
+	}
 
-    [UnityEngine.Scripting.Preserve]
-    protected override void OnCreate()
-    {
-        base.OnCreate();
-        // ISSUE: reference to a compiler-generated field
-        this.m_EndFrameBarrier = this.World.GetOrCreateSystemManaged<EndFrameBarrier>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_PathfindSetupSystem = this.World.GetOrCreateSystemManaged<PathfindSetupSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_ResourceSystem = this.World.GetOrCreateSystemManaged<ResourceSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_TaxSystem = this.World.GetOrCreateSystemManaged<TaxSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_TimeSystem = this.World.GetOrCreateSystemManaged<TimeSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_CityConfigurationSystem = this.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_PersonalCarSelectData = new PersonalCarSelectData((SystemBase)this);
-        // ISSUE: reference to a compiler-generated field
-        this.m_CitySystem = this.World.GetOrCreateSystemManaged<CitySystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_CityProductionStatisticSystem = this.World.GetOrCreateSystemManaged<CityProductionStatisticSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_SimulationSystem = this.World.GetOrCreateSystemManaged<SimulationSystem>();
-        // ISSUE: reference to a compiler-generated field
-        this.m_SalesQueue = new NativeQueue<RPFResourceBuyerSystem.SalesEvent>((AllocatorManager.AllocatorHandle)Allocator.Persistent);
-        // ISSUE: reference to a compiler-generated field
-        this.m_BuyerQuery = this.GetEntityQuery(new EntityQueryDesc()
-        {
-            All = new ComponentType[2]
-          {
-        ComponentType.ReadWrite<ResourceBuyer>(),
-        ComponentType.ReadWrite<TripNeeded>()
-          },
-            None = new ComponentType[3]
-          {
-        ComponentType.ReadOnly<TravelPurpose>(),
-        ComponentType.ReadOnly<Deleted>(),
-        ComponentType.ReadOnly<Temp>()
-          }
-        }, new EntityQueryDesc()
-        {
-            All = new ComponentType[1]
-          {
-        ComponentType.ReadOnly<ResourceBought>()
-          },
-            None = new ComponentType[2]
-          {
-        ComponentType.ReadOnly<Deleted>(),
-        ComponentType.ReadOnly<Temp>()
-          }
-        });
-        // ISSUE: reference to a compiler-generated field
-        this.m_CarPrefabQuery = this.GetEntityQuery(PersonalCarSelectData.GetEntityQueryDesc());
-        // ISSUE: reference to a compiler-generated field
-        this.m_EconomyParameterQuery = this.GetEntityQuery(ComponentType.ReadOnly<EconomyParameterData>());
-        // ISSUE: reference to a compiler-generated field
-        this.m_PopulationQuery = this.GetEntityQuery(ComponentType.ReadOnly<Population>());
-        // ISSUE: reference to a compiler-generated field
-        this.m_ResidentPrefabQuery = this.GetEntityQuery(ComponentType.ReadOnly<ObjectData>(), ComponentType.ReadOnly<HumanData>(), ComponentType.ReadOnly<ResidentData>(), ComponentType.ReadOnly<PrefabData>());
-        // ISSUE: reference to a compiler-generated field
-        this.m_PathfindTypes = new ComponentTypeSet(ComponentType.ReadWrite<PathInformation>(), ComponentType.ReadWrite<PathElement>());
-        // ISSUE: reference to a compiler-generated field
-        this.m_TripPriorityParametersQuery = this.GetEntityQuery(ComponentType.ReadOnly<TripPriorityParametersData>());
-        // ISSUE: reference to a compiler-generated field
-        this.RequireForUpdate(this.m_BuyerQuery);
-        // ISSUE: reference to a compiler-generated field
-        this.RequireForUpdate(this.m_EconomyParameterQuery);
-        // ISSUE: reference to a compiler-generated field
-        this.RequireForUpdate(this.m_PopulationQuery);
-        // ISSUE: reference to a compiler-generated field
-        this.RequireForUpdate(this.m_TripPriorityParametersQuery);
-    }
+	private enum FailedShoppingOrigin
+	{
+		NoHome,
+		NoCurrentBuilding,
+		AtHome,
+		AtWorkplace,
+		AtOutsideConnection,
+		AtOther,
+		Count
+	}
 
-    [UnityEngine.Scripting.Preserve]
-    protected override void OnDestroy()
-    {
-        // ISSUE: reference to a compiler-generated field
-        this.m_SalesQueue.Dispose();
-        base.OnDestroy();
-    }
+	private struct SalesEvent
+	{
+		public SaleFlags m_Flags;
 
-    [UnityEngine.Scripting.Preserve]
-    protected override void OnStopRunning() => base.OnStopRunning();
+		public Entity m_Buyer;
 
-    [UnityEngine.Scripting.Preserve]
-    protected override void OnUpdate()
-    {
-        if (SimulationGuard.IsGameLoading())
-            return;
+		public Entity m_Seller;
 
-        // ISSUE: reference to a compiler-generated field
-        if (this.m_BuyerQuery.CalculateEntityCount() <= 0)
-            return;
-        JobHandle jobHandle;
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        this.m_PersonalCarSelectData.PreUpdate((SystemBase)this, this.m_CityConfigurationSystem, this.m_CarPrefabQuery, Allocator.TempJob, out jobHandle);
-        JobHandle outJobHandle;
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: object of a compiler-generated type is created
-        // ISSUE: variable of a compiler-generated type
-        RPFResourceBuyerSystem.HandleBuyersJob jobData1 = new RPFResourceBuyerSystem.HandleBuyersJob()
-        {
-            m_EntityType = InternalCompilerInterface.GetEntityTypeHandle(ref this.__TypeHandle.__Unity_Entities_Entity_TypeHandle, ref this.CheckedStateRef),
-            m_BuyerType = InternalCompilerInterface.GetComponentTypeHandle<ResourceBuyer>(ref this.__TypeHandle.__Game_Companies_ResourceBuyer_RO_ComponentTypeHandle, ref this.CheckedStateRef),
-            m_BoughtType = InternalCompilerInterface.GetComponentTypeHandle<ResourceBought>(ref this.__TypeHandle.__Game_Citizens_ResourceBought_RO_ComponentTypeHandle, ref this.CheckedStateRef),
-            m_TripType = InternalCompilerInterface.GetBufferTypeHandle<TripNeeded>(ref this.__TypeHandle.__Game_Citizens_TripNeeded_RW_BufferTypeHandle, ref this.CheckedStateRef),
-            m_CitizenType = InternalCompilerInterface.GetComponentTypeHandle<Citizen>(ref this.__TypeHandle.__Game_Citizens_Citizen_RO_ComponentTypeHandle, ref this.CheckedStateRef),
-            m_CreatureDataType = InternalCompilerInterface.GetComponentTypeHandle<CreatureData>(ref this.__TypeHandle.__Game_Prefabs_CreatureData_RO_ComponentTypeHandle, ref this.CheckedStateRef),
-            m_ResidentDataType = InternalCompilerInterface.GetComponentTypeHandle<ResidentData>(ref this.__TypeHandle.__Game_Prefabs_ResidentData_RO_ComponentTypeHandle, ref this.CheckedStateRef),
-            m_AttendingMeetingType = InternalCompilerInterface.GetComponentTypeHandle<AttendingMeeting>(ref this.__TypeHandle.__Game_Citizens_AttendingMeeting_RO_ComponentTypeHandle, ref this.CheckedStateRef),
-            m_ServiceAvailables = InternalCompilerInterface.GetComponentLookup<ServiceAvailable>(ref this.__TypeHandle.__Game_Companies_ServiceAvailable_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PathInformation = InternalCompilerInterface.GetComponentLookup<PathInformation>(ref this.__TypeHandle.__Game_Pathfind_PathInformation_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Properties = InternalCompilerInterface.GetComponentLookup<PropertyRenter>(ref this.__TypeHandle.__Game_Buildings_PropertyRenter_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_CarKeepers = InternalCompilerInterface.GetComponentLookup<CarKeeper>(ref this.__TypeHandle.__Game_Citizens_CarKeeper_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_BicycleOwners = InternalCompilerInterface.GetComponentLookup<BicycleOwner>(ref this.__TypeHandle.__Game_Citizens_BicycleOwner_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_ParkedCarData = InternalCompilerInterface.GetComponentLookup<ParkedCar>(ref this.__TypeHandle.__Game_Vehicles_ParkedCar_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PersonalCarData = InternalCompilerInterface.GetComponentLookup<Game.Vehicles.PersonalCar>(ref this.__TypeHandle.__Game_Vehicles_PersonalCar_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Targets = InternalCompilerInterface.GetComponentLookup<Game.Common.Target>(ref this.__TypeHandle.__Game_Common_Target_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_CurrentBuildings = InternalCompilerInterface.GetComponentLookup<CurrentBuilding>(ref this.__TypeHandle.__Game_Citizens_CurrentBuilding_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_OutsideConnections = InternalCompilerInterface.GetComponentLookup<Game.Objects.OutsideConnection>(ref this.__TypeHandle.__Game_Objects_OutsideConnection_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_HouseholdMembers = InternalCompilerInterface.GetComponentLookup<HouseholdMember>(ref this.__TypeHandle.__Game_Citizens_HouseholdMember_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Households = InternalCompilerInterface.GetComponentLookup<Household>(ref this.__TypeHandle.__Game_Citizens_Household_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_TouristHouseholds = InternalCompilerInterface.GetComponentLookup<TouristHousehold>(ref this.__TypeHandle.__Game_Citizens_TouristHousehold_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_CommuterHouseholds = InternalCompilerInterface.GetComponentLookup<CommuterHousehold>(ref this.__TypeHandle.__Game_Citizens_CommuterHousehold_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Workers = InternalCompilerInterface.GetComponentLookup<Worker>(ref this.__TypeHandle.__Game_Citizens_Worker_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_DeliveryTrucks = InternalCompilerInterface.GetComponentLookup<Game.Vehicles.DeliveryTruck>(ref this.__TypeHandle.__Game_Vehicles_DeliveryTruck_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_StorageCompanies = InternalCompilerInterface.GetComponentLookup<Game.Companies.StorageCompany>(ref this.__TypeHandle.__Game_Companies_StorageCompany_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Resources = InternalCompilerInterface.GetBufferLookup<Game.Economy.Resources>(ref this.__TypeHandle.__Game_Economy_Resources_RO_BufferLookup, ref this.CheckedStateRef),
-            m_HouseholdCitizens = InternalCompilerInterface.GetBufferLookup<HouseholdCitizen>(ref this.__TypeHandle.__Game_Citizens_HouseholdCitizen_RO_BufferLookup, ref this.CheckedStateRef),
-            m_OwnedVehicles = InternalCompilerInterface.GetBufferLookup<OwnedVehicle>(ref this.__TypeHandle.__Game_Vehicles_OwnedVehicle_RO_BufferLookup, ref this.CheckedStateRef),
-            m_GuestVehicles = InternalCompilerInterface.GetBufferLookup<GuestVehicle>(ref this.__TypeHandle.__Game_Vehicles_GuestVehicle_RO_BufferLookup, ref this.CheckedStateRef),
-            m_LayoutElements = InternalCompilerInterface.GetBufferLookup<LayoutElement>(ref this.__TypeHandle.__Game_Vehicles_LayoutElement_RO_BufferLookup, ref this.CheckedStateRef),
-            m_ResourcePrefabs = this.m_ResourceSystem.GetPrefabs(),
-            m_ResourceDatas = InternalCompilerInterface.GetComponentLookup<ResourceData>(ref this.__TypeHandle.__Game_Prefabs_ResourceData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PrefabRefData = InternalCompilerInterface.GetComponentLookup<PrefabRef>(ref this.__TypeHandle.__Game_Prefabs_PrefabRef_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PrefabCarData = InternalCompilerInterface.GetComponentLookup<CarData>(ref this.__TypeHandle.__Game_Prefabs_CarData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_ObjectGeometryData = InternalCompilerInterface.GetComponentLookup<ObjectGeometryData>(ref this.__TypeHandle.__Game_Prefabs_ObjectGeometryData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PrefabHumanData = InternalCompilerInterface.GetComponentLookup<HumanData>(ref this.__TypeHandle.__Game_Prefabs_HumanData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_CoordinatedMeetings = InternalCompilerInterface.GetComponentLookup<CoordinatedMeeting>(ref this.__TypeHandle.__Game_Citizens_CoordinatedMeeting_RW_ComponentLookup, ref this.CheckedStateRef),
-            m_HaveCoordinatedMeetingDatas = InternalCompilerInterface.GetBufferLookup<HaveCoordinatedMeetingData>(ref this.__TypeHandle.__Game_Prefabs_HaveCoordinatedMeetingData_RO_BufferLookup, ref this.CheckedStateRef),
-            m_OutsideConnectionDatas = InternalCompilerInterface.GetComponentLookup<OutsideConnectionData>(ref this.__TypeHandle.__Game_Prefabs_OutsideConnectionData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Populations = InternalCompilerInterface.GetComponentLookup<Population>(ref this.__TypeHandle.__Game_City_Population_RW_ComponentLookup, ref this.CheckedStateRef),
-            m_TimeOfDay = this.m_TimeSystem.normalizedTime,
-            m_FrameIndex = this.m_SimulationSystem.frameIndex,
-            m_RandomSeed = RandomSeed.Next(),
-            m_PathfindTypes = this.m_PathfindTypes,
-            m_HumanChunks = this.m_ResidentPrefabQuery.ToArchetypeChunkListAsync((AllocatorManager.AllocatorHandle)this.World.UpdateAllocator.ToAllocator, out outJobHandle),
-            m_PersonalCarSelectData = this.m_PersonalCarSelectData,
-            m_PathfindQueue = this.m_PathfindSetupSystem.GetQueue((object)this, 80 /*0x50*/, 16 /*0x10*/).AsParallelWriter(),
-            m_CommandBuffer = this.m_EndFrameBarrier.CreateCommandBuffer().AsParallelWriter(),
-            m_EconomyParameterData = this.m_EconomyParameterQuery.GetSingleton<EconomyParameterData>(),
-            m_TripPriorityParameters = this.m_TripPriorityParametersQuery.GetSingleton<TripPriorityParametersData>(),
-            m_City = this.m_CitySystem.City,
-            m_SalesQueue = this.m_SalesQueue.AsParallelWriter()
-        };
-        // ISSUE: reference to a compiler-generated field
-        this.Dependency = jobData1.ScheduleParallel<RPFResourceBuyerSystem.HandleBuyersJob>(this.m_BuyerQuery, JobHandle.CombineDependencies(this.Dependency, outJobHandle, jobHandle));
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        this.m_ResourceSystem.AddPrefabsReader(this.Dependency);
-        // ISSUE: reference to a compiler-generated field
-        this.m_EndFrameBarrier.AddJobHandleForProducer(this.Dependency);
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        this.m_PathfindSetupSystem.AddQueueWriter(this.Dependency);
-        JobHandle deps;
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: object of a compiler-generated type is created
-        // ISSUE: variable of a compiler-generated type
-        RPFResourceBuyerSystem.BuyJob jobData2 = new RPFResourceBuyerSystem.BuyJob()
-        {
-            m_Resources = InternalCompilerInterface.GetBufferLookup<Game.Economy.Resources>(ref this.__TypeHandle.__Game_Economy_Resources_RW_BufferLookup, ref this.CheckedStateRef),
-            m_SalesQueue = this.m_SalesQueue,
-            m_Services = InternalCompilerInterface.GetComponentLookup<ServiceAvailable>(ref this.__TypeHandle.__Game_Companies_ServiceAvailable_RW_ComponentLookup, ref this.CheckedStateRef),
-            m_TransformDatas = InternalCompilerInterface.GetComponentLookup<Game.Objects.Transform>(ref this.__TypeHandle.__Game_Objects_Transform_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PropertyRenters = InternalCompilerInterface.GetComponentLookup<PropertyRenter>(ref this.__TypeHandle.__Game_Buildings_PropertyRenter_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_OwnedVehicles = InternalCompilerInterface.GetBufferLookup<OwnedVehicle>(ref this.__TypeHandle.__Game_Vehicles_OwnedVehicle_RO_BufferLookup, ref this.CheckedStateRef),
-            m_HouseholdCitizens = InternalCompilerInterface.GetBufferLookup<HouseholdCitizen>(ref this.__TypeHandle.__Game_Citizens_HouseholdCitizen_RO_BufferLookup, ref this.CheckedStateRef),
-            m_HouseholdAnimals = InternalCompilerInterface.GetBufferLookup<HouseholdAnimal>(ref this.__TypeHandle.__Game_Citizens_HouseholdAnimal_RO_BufferLookup, ref this.CheckedStateRef),
-            m_Prefabs = InternalCompilerInterface.GetComponentLookup<PrefabRef>(ref this.__TypeHandle.__Game_Prefabs_PrefabRef_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_ServiceCompanies = InternalCompilerInterface.GetComponentLookup<ServiceCompanyData>(ref this.__TypeHandle.__Game_Companies_ServiceCompanyData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Storages = InternalCompilerInterface.GetComponentLookup<Game.Companies.StorageCompany>(ref this.__TypeHandle.__Game_Companies_StorageCompany_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_Households = InternalCompilerInterface.GetComponentLookup<Household>(ref this.__TypeHandle.__Game_Citizens_Household_RW_ComponentLookup, ref this.CheckedStateRef),
-            m_BuyingCompanies = InternalCompilerInterface.GetComponentLookup<BuyingCompany>(ref this.__TypeHandle.__Game_Companies_BuyingCompany_RW_ComponentLookup, ref this.CheckedStateRef),
-            m_ResourceDatas = InternalCompilerInterface.GetComponentLookup<ResourceData>(ref this.__TypeHandle.__Game_Prefabs_ResourceData_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_TradeCosts = InternalCompilerInterface.GetBufferLookup<TradeCost>(ref this.__TypeHandle.__Game_Companies_TradeCost_RW_BufferLookup, ref this.CheckedStateRef),
-            m_CompanyStatistics = InternalCompilerInterface.GetComponentLookup<CompanyStatisticData>(ref this.__TypeHandle.__Game_Companies_CompanyStatisticData_RW_ComponentLookup, ref this.CheckedStateRef),
-            m_OutsideConnections = InternalCompilerInterface.GetComponentLookup<Game.Objects.OutsideConnection>(ref this.__TypeHandle.__Game_Objects_OutsideConnection_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_ResourcePrefabs = this.m_ResourceSystem.GetPrefabs(),
-            m_RandomSeed = RandomSeed.Next(),
-            m_FrameIndex = this.m_SimulationSystem.frameIndex,
-            m_PersonalCarSelectData = this.m_PersonalCarSelectData,
-            m_PopulationData = InternalCompilerInterface.GetComponentLookup<Population>(ref this.__TypeHandle.__Game_City_Population_RO_ComponentLookup, ref this.CheckedStateRef),
-            m_PopulationEntity = this.m_PopulationQuery.GetSingletonEntity(),
-            m_CitizenConsumptionAccumulator = this.m_CityProductionStatisticSystem.GetCityResourceUsageAccumulator(CityProductionStatisticSystem.CityResourceUsage.Consumer.Citizens, out deps),
-            m_CommandBuffer = this.m_EndFrameBarrier.CreateCommandBuffer()
-        };
-        this.Dependency = jobData2.Schedule<RPFResourceBuyerSystem.BuyJob>(JobHandle.CombineDependencies(this.Dependency, deps));
-        // ISSUE: reference to a compiler-generated field
-        this.m_PersonalCarSelectData.PostUpdate(this.Dependency);
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        this.m_ResourceSystem.AddPrefabsReader(this.Dependency);
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        this.m_TaxSystem.AddReader(this.Dependency);
-        // ISSUE: reference to a compiler-generated field
-        this.m_CityProductionStatisticSystem.AddCityUsageAccumulatorWriter(CityProductionStatisticSystem.CityResourceUsage.Consumer.Citizens, this.Dependency);
-        // ISSUE: reference to a compiler-generated field
-        this.m_EndFrameBarrier.AddJobHandleForProducer(this.Dependency);
-    }
+		public Resource m_Resource;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void __AssignQueries(ref SystemState state)
-    {
-        new EntityQueryBuilder((AllocatorManager.AllocatorHandle)Allocator.Temp).Dispose();
-    }
+		public int m_Amount;
 
-    protected override void OnCreateForCompiler()
-    {
-        base.OnCreateForCompiler();
-        // ISSUE: reference to a compiler-generated method
-        this.__AssignQueries(ref this.CheckedStateRef);
-        // ISSUE: reference to a compiler-generated field
-        // ISSUE: reference to a compiler-generated method
-        this.__TypeHandle.__AssignHandles(ref this.CheckedStateRef);
-    }
+		public float m_Distance;
+	}
 
-    [UnityEngine.Scripting.Preserve]
-    public RPFResourceBuyerSystem()
-    {
-    }
+	[BurstCompile]
+	private struct BuyJob : IJob
+	{
+		public NativeQueue<SalesEvent> m_SalesQueue;
 
-    [Flags]
-    private enum SaleFlags : byte
-    {
-        None = 0,
-        CommercialSeller = 1,
-        ImportFromOC = 2,
-        Virtual = 4,
-    }
+		public BufferLookup<Game.Economy.Resources> m_Resources;
 
-    private struct SalesEvent
-    {
-        public RPFResourceBuyerSystem.SaleFlags m_Flags;
-        public Entity m_Buyer;
-        public Entity m_Seller;
-        public Resource m_Resource;
-        public int m_Amount;
-        public float m_Distance;
-    }
+		public ComponentLookup<ServiceAvailable> m_Services;
 
-    [BurstCompile]
-    private struct BuyJob : IJob
-    {
-        public NativeQueue<RPFResourceBuyerSystem.SalesEvent> m_SalesQueue;
-        public BufferLookup<Game.Economy.Resources> m_Resources;
-        public ComponentLookup<ServiceAvailable> m_Services;
-        [NativeDisableParallelForRestriction]
-        public ComponentLookup<Household> m_Households;
-        [NativeDisableParallelForRestriction]
-        public ComponentLookup<BuyingCompany> m_BuyingCompanies;
-        [ReadOnly]
-        public ComponentLookup<Game.Objects.Transform> m_TransformDatas;
-        [ReadOnly]
-        public ComponentLookup<PropertyRenter> m_PropertyRenters;
-        [ReadOnly]
-        public ComponentLookup<PrefabRef> m_Prefabs;
-        [ReadOnly]
-        public ComponentLookup<ServiceCompanyData> m_ServiceCompanies;
-        [ReadOnly]
-        public BufferLookup<OwnedVehicle> m_OwnedVehicles;
-        [ReadOnly]
-        public BufferLookup<HouseholdCitizen> m_HouseholdCitizens;
-        [ReadOnly]
-        public BufferLookup<HouseholdAnimal> m_HouseholdAnimals;
-        [ReadOnly]
-        public ComponentLookup<ResourceData> m_ResourceDatas;
-        [ReadOnly]
-        public ComponentLookup<Game.Companies.StorageCompany> m_Storages;
-        public ComponentLookup<CompanyStatisticData> m_CompanyStatistics;
-        public BufferLookup<TradeCost> m_TradeCosts;
-        [ReadOnly]
-        public ComponentLookup<Game.Objects.OutsideConnection> m_OutsideConnections;
-        [ReadOnly]
-        public ResourcePrefabs m_ResourcePrefabs;
-        [ReadOnly]
-        public PersonalCarSelectData m_PersonalCarSelectData;
-        [ReadOnly]
-        public ComponentLookup<Population> m_PopulationData;
-        public NativeArray<int> m_CitizenConsumptionAccumulator;
-        public Entity m_PopulationEntity;
-        public RandomSeed m_RandomSeed;
-        public EntityCommandBuffer m_CommandBuffer;
-        [ReadOnly]
-        public uint m_FrameIndex;
+		[NativeDisableParallelForRestriction]
+		public ComponentLookup<Household> m_Households;
 
-        public void Execute()
-        {
-            // ISSUE: reference to a compiler-generated field
-            Unity.Mathematics.Random random = this.m_RandomSeed.GetRandom(0);
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            Population population = this.m_PopulationData[this.m_PopulationEntity];
-            // ISSUE: variable of a compiler-generated type
-            RPFResourceBuyerSystem.SalesEvent salesEvent;
-            // ISSUE: reference to a compiler-generated field
-            while (this.m_SalesQueue.TryDequeue(out salesEvent))
-            {
-                // ISSUE: reference to a compiler-generated field
-                // ISSUE: reference to a compiler-generated field
-                // ISSUE: reference to a compiler-generated field
-                if (this.m_Resources.HasBuffer(salesEvent.m_Buyer) && salesEvent.m_Amount != 0)
-                {
-                    // ISSUE: reference to a compiler-generated field
-                    bool flag = (salesEvent.m_Flags & RPFResourceBuyerSystem.SaleFlags.CommercialSeller) != 0;
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    float num1 = (flag ? EconomyUtils.GetMarketPrice(salesEvent.m_Resource, this.m_ResourcePrefabs, ref this.m_ResourceDatas) : EconomyUtils.GetIndustrialPrice(salesEvent.m_Resource, this.m_ResourcePrefabs, ref this.m_ResourceDatas)) * (float)salesEvent.m_Amount;
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    if (this.m_TradeCosts.HasBuffer(salesEvent.m_Seller))
-                    {
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        DynamicBuffer<TradeCost> tradeCost1 = this.m_TradeCosts[salesEvent.m_Seller];
-                        // ISSUE: reference to a compiler-generated field
-                        TradeCost tradeCost2 = EconomyUtils.GetTradeCost(salesEvent.m_Resource, tradeCost1);
-                        // ISSUE: reference to a compiler-generated field
-                        num1 += (float)salesEvent.m_Amount * tradeCost2.m_BuyCost;
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        float weight = EconomyUtils.GetWeight(salesEvent.m_Resource, this.m_ResourcePrefabs, ref this.m_ResourceDatas);
-                        // ISSUE: reference to a compiler-generated field
-                        Assert.IsTrue(salesEvent.m_Amount != -1);
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        float num2 = (float)EconomyUtils.GetTransportCost(salesEvent.m_Distance, salesEvent.m_Resource, salesEvent.m_Amount, weight) / (1f + (float)salesEvent.m_Amount);
-                        TradeCost newcost = new TradeCost();
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_TradeCosts.HasBuffer(salesEvent.m_Buyer))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            newcost = EconomyUtils.GetTradeCost(salesEvent.m_Resource, this.m_TradeCosts[salesEvent.m_Buyer]);
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (!this.m_OutsideConnections.HasComponent(salesEvent.m_Seller) && !flag)
-                        {
-                            tradeCost2.m_SellCost = math.lerp(tradeCost2.m_SellCost, num2 + newcost.m_SellCost, 0.5f);
-                            // ISSUE: reference to a compiler-generated field
-                            EconomyUtils.SetTradeCost(salesEvent.m_Resource, tradeCost2, tradeCost1, true);
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_TradeCosts.HasBuffer(salesEvent.m_Buyer) && !this.m_OutsideConnections.HasComponent(salesEvent.m_Buyer))
-                        {
-                            newcost.m_BuyCost = (double)num2 + (double)tradeCost2.m_BuyCost >= (double)newcost.m_BuyCost ? math.lerp(newcost.m_BuyCost, num2 + tradeCost2.m_BuyCost, 0.5f) : num2 + tradeCost2.m_BuyCost;
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            EconomyUtils.SetTradeCost(salesEvent.m_Resource, newcost, this.m_TradeCosts[salesEvent.m_Buyer], true);
-                        }
-                    }
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    if (!this.m_Resources.HasBuffer(salesEvent.m_Seller) || EconomyUtils.GetResources(salesEvent.m_Resource, this.m_Resources[salesEvent.m_Seller]) > 0)
-                    {
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (flag && this.m_Services.HasComponent(salesEvent.m_Seller) && this.m_PropertyRenters.HasComponent(salesEvent.m_Seller))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            Entity prefab = this.m_Prefabs[salesEvent.m_Seller].m_Prefab;
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            ServiceAvailable service = this.m_Services[salesEvent.m_Seller];
-                            // ISSUE: reference to a compiler-generated field
-                            ServiceCompanyData serviceCompany = this.m_ServiceCompanies[prefab];
-                            num1 *= EconomyUtils.GetServicePriceMultiplier((float)service.m_ServiceAvailable, serviceCompany.m_MaxService);
-                            // ISSUE: reference to a compiler-generated field
-                            service.m_ServiceAvailable = math.max(0, Mathf.RoundToInt((float)(service.m_ServiceAvailable - salesEvent.m_Amount)));
-                            service.m_MeanPriority = (double)service.m_MeanPriority <= 0.0 ? math.min(1f, (float)service.m_ServiceAvailable / (float)serviceCompany.m_MaxService) : math.min(1f, math.lerp(service.m_MeanPriority, (float)service.m_ServiceAvailable / (float)serviceCompany.m_MaxService, 0.1f));
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_Services[salesEvent.m_Seller] = service;
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_Resources.HasBuffer(salesEvent.m_Seller) && !this.m_Storages.HasComponent(salesEvent.m_Seller))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            DynamicBuffer<Game.Economy.Resources> resource = this.m_Resources[salesEvent.m_Seller];
-                            // ISSUE: reference to a compiler-generated field
-                            int resources = EconomyUtils.GetResources(salesEvent.m_Resource, resource);
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            EconomyUtils.AddResources(salesEvent.m_Resource, -math.min(resources, Mathf.RoundToInt((float)salesEvent.m_Amount)), resource);
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        EconomyUtils.AddResources(Resource.Money, -Mathf.RoundToInt(num1), this.m_Resources[salesEvent.m_Buyer]);
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_Households.HasComponent(salesEvent.m_Buyer))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            Household household = this.m_Households[salesEvent.m_Buyer];
-                            household.m_Resources = (int)math.clamp((long)((double)household.m_Resources + (double)num1), (long)int.MinValue, (long)int.MaxValue);
-                            household.m_ShoppedValuePerDay += (uint)num1;
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_Households[salesEvent.m_Buyer] = household;
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_CitizenConsumptionAccumulator[EconomyUtils.GetResourceIndex(salesEvent.m_Resource)] += salesEvent.m_Amount;
-                        }
-                        else
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            if (this.m_BuyingCompanies.HasComponent(salesEvent.m_Buyer))
-                            {
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                BuyingCompany buyingCompany = this.m_BuyingCompanies[salesEvent.m_Buyer];
-                                buyingCompany.m_LastTradePartner = salesEvent.m_Seller;
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                this.m_BuyingCompanies[salesEvent.m_Buyer] = buyingCompany;
-                                // ISSUE: reference to a compiler-generated field
-                                if ((salesEvent.m_Flags & RPFResourceBuyerSystem.SaleFlags.Virtual) != RPFResourceBuyerSystem.SaleFlags.None)
-                                {
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    EconomyUtils.AddResources(salesEvent.m_Resource, salesEvent.m_Amount, this.m_Resources[salesEvent.m_Buyer]);
-                                }
-                            }
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (!this.m_Storages.HasComponent(salesEvent.m_Seller) && this.m_PropertyRenters.HasComponent(salesEvent.m_Seller))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            DynamicBuffer<Game.Economy.Resources> resource = this.m_Resources[salesEvent.m_Seller];
-                            EconomyUtils.AddResources(Resource.Money, Mathf.RoundToInt(num1), resource);
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_CompanyStatistics.HasComponent(salesEvent.m_Seller))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            CompanyStatisticData companyStatistic = this.m_CompanyStatistics[salesEvent.m_Seller];
-                            ++companyStatistic.m_CurrentNumberOfCustomers;
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_CompanyStatistics[salesEvent.m_Seller] = companyStatistic;
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_CompanyStatistics.HasComponent(salesEvent.m_Buyer))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            CompanyStatisticData companyStatistic = this.m_CompanyStatistics[salesEvent.m_Buyer];
-                            companyStatistic.m_CurrentCostOfBuyingResources += math.abs((int)num1);
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_CompanyStatistics[salesEvent.m_Buyer] = companyStatistic;
-                        }
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        if (salesEvent.m_Resource == Resource.Vehicles && salesEvent.m_Amount == HouseholdBehaviorSystem.kCarAmount && this.m_PropertyRenters.HasComponent(salesEvent.m_Seller))
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            Entity property = this.m_PropertyRenters[salesEvent.m_Seller].m_Property;
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            if (this.m_TransformDatas.HasComponent(property) && this.m_HouseholdCitizens.HasBuffer(salesEvent.m_Buyer))
-                            {
-                                // ISSUE: reference to a compiler-generated field
-                                Entity buyer = salesEvent.m_Buyer;
-                                // ISSUE: reference to a compiler-generated field
-                                Game.Objects.Transform transformData = this.m_TransformDatas[property];
-                                // ISSUE: reference to a compiler-generated field
-                                int length1 = this.m_HouseholdCitizens[buyer].Length;
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                int length2 = this.m_HouseholdAnimals.HasBuffer(buyer) ? this.m_HouseholdAnimals[buyer].Length : 0;
-                                int passengerAmount;
-                                int baggageAmount;
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                if (this.m_OwnedVehicles.HasBuffer(buyer) && this.m_OwnedVehicles[buyer].Length >= 1)
-                                {
-                                    passengerAmount = random.NextInt(1, 1 + length1);
-                                    baggageAmount = random.NextInt(1, 2 + length2);
-                                }
-                                else
-                                {
-                                    passengerAmount = length1;
-                                    baggageAmount = 1 + length2;
-                                }
-                                if (random.NextInt(20) == 0)
-                                    baggageAmount += 5;
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                Entity vehicle = this.m_PersonalCarSelectData.CreateVehicle(this.m_CommandBuffer, ref random, passengerAmount, baggageAmount, true, false, false, transformData, property, Entity.Null, (PersonalCarFlags)0, true);
-                                if (vehicle != Entity.Null)
-                                {
-                                    // ISSUE: reference to a compiler-generated field
-                                    this.m_CommandBuffer.AddComponent<Owner>(vehicle, new Owner(buyer));
-                                    // ISSUE: reference to a compiler-generated field
-                                    if (!this.m_OwnedVehicles.HasBuffer(buyer))
-                                    {
-                                        // ISSUE: reference to a compiler-generated field
-                                        this.m_CommandBuffer.AddBuffer<OwnedVehicle>(buyer);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+		[NativeDisableParallelForRestriction]
+		public ComponentLookup<BuyingCompany> m_BuyingCompanies;
 
-    [BurstCompile]
-    private struct HandleBuyersJob : IJobChunk
-    {
-        [ReadOnly]
-        public ComponentTypeHandle<ResourceBuyer> m_BuyerType;
-        [ReadOnly]
-        public ComponentTypeHandle<ResourceBought> m_BoughtType;
-        [ReadOnly]
-        public EntityTypeHandle m_EntityType;
-        public BufferTypeHandle<TripNeeded> m_TripType;
-        [ReadOnly]
-        public ComponentTypeHandle<Citizen> m_CitizenType;
-        [ReadOnly]
-        public ComponentTypeHandle<CreatureData> m_CreatureDataType;
-        [ReadOnly]
-        public ComponentTypeHandle<ResidentData> m_ResidentDataType;
-        [ReadOnly]
-        public ComponentTypeHandle<AttendingMeeting> m_AttendingMeetingType;
-        [ReadOnly]
-        public ComponentLookup<PathInformation> m_PathInformation;
-        [ReadOnly]
-        public ComponentLookup<PropertyRenter> m_Properties;
-        [ReadOnly]
-        public ComponentLookup<ServiceAvailable> m_ServiceAvailables;
-        [ReadOnly]
-        public ComponentLookup<CarKeeper> m_CarKeepers;
-        [ReadOnly]
-        public ComponentLookup<BicycleOwner> m_BicycleOwners;
-        [ReadOnly]
-        public ComponentLookup<ParkedCar> m_ParkedCarData;
-        [ReadOnly]
-        public ComponentLookup<Game.Vehicles.PersonalCar> m_PersonalCarData;
-        [ReadOnly]
-        public ComponentLookup<Game.Common.Target> m_Targets;
-        [ReadOnly]
-        public ComponentLookup<CurrentBuilding> m_CurrentBuildings;
-        [ReadOnly]
-        public ComponentLookup<Game.Objects.OutsideConnection> m_OutsideConnections;
-        [ReadOnly]
-        public ComponentLookup<HouseholdMember> m_HouseholdMembers;
-        [ReadOnly]
-        public ComponentLookup<Household> m_Households;
-        [ReadOnly]
-        public ComponentLookup<TouristHousehold> m_TouristHouseholds;
-        [ReadOnly]
-        public ComponentLookup<CommuterHousehold> m_CommuterHouseholds;
-        [ReadOnly]
-        public ComponentLookup<Worker> m_Workers;
-        [ReadOnly]
-        public ComponentLookup<Game.Vehicles.DeliveryTruck> m_DeliveryTrucks;
-        [ReadOnly]
-        public ComponentLookup<Game.Companies.StorageCompany> m_StorageCompanies;
-        [ReadOnly]
-        public BufferLookup<Game.Economy.Resources> m_Resources;
-        [ReadOnly]
-        public BufferLookup<HouseholdCitizen> m_HouseholdCitizens;
-        [ReadOnly]
-        public BufferLookup<OwnedVehicle> m_OwnedVehicles;
-        [ReadOnly]
-        public BufferLookup<GuestVehicle> m_GuestVehicles;
-        [ReadOnly]
-        public BufferLookup<LayoutElement> m_LayoutElements;
-        [NativeDisableParallelForRestriction]
-        public ComponentLookup<CoordinatedMeeting> m_CoordinatedMeetings;
-        [ReadOnly]
-        public BufferLookup<HaveCoordinatedMeetingData> m_HaveCoordinatedMeetingDatas;
-        [ReadOnly]
-        public ResourcePrefabs m_ResourcePrefabs;
-        [ReadOnly]
-        public ComponentLookup<ResourceData> m_ResourceDatas;
-        [ReadOnly]
-        public ComponentLookup<PrefabRef> m_PrefabRefData;
-        [ReadOnly]
-        public ComponentLookup<CarData> m_PrefabCarData;
-        [ReadOnly]
-        public ComponentLookup<ObjectGeometryData> m_ObjectGeometryData;
-        [ReadOnly]
-        public ComponentLookup<OutsideConnectionData> m_OutsideConnectionDatas;
-        [ReadOnly]
-        public ComponentLookup<HumanData> m_PrefabHumanData;
-        [ReadOnly]
-        public ComponentLookup<Population> m_Populations;
-        [ReadOnly]
-        public float m_TimeOfDay;
-        [ReadOnly]
-        public uint m_FrameIndex;
-        [ReadOnly]
-        public RandomSeed m_RandomSeed;
-        [ReadOnly]
-        public ComponentTypeSet m_PathfindTypes;
-        [ReadOnly]
-        public NativeList<ArchetypeChunk> m_HumanChunks;
-        [ReadOnly]
-        public PersonalCarSelectData m_PersonalCarSelectData;
-        public EntityCommandBuffer.ParallelWriter m_CommandBuffer;
-        public NativeQueue<SetupQueueItem>.ParallelWriter m_PathfindQueue;
-        public EconomyParameterData m_EconomyParameterData;
-        [ReadOnly]
-        public TripPriorityParametersData m_TripPriorityParameters;
-        public Entity m_City;
-        public NativeQueue<RPFResourceBuyerSystem.SalesEvent>.ParallelWriter m_SalesQueue;
+		[ReadOnly]
+		public ComponentLookup<Game.Objects.Transform> m_TransformDatas;
 
-        public void Execute(
-          in ArchetypeChunk chunk,
-          int unfilteredChunkIndex,
-          bool useEnabledMask,
-          in v128 chunkEnabledMask)
-        {
-            // ISSUE: reference to a compiler-generated field
-            NativeArray<Entity> nativeArray1 = chunk.GetNativeArray(this.m_EntityType);
-            // ISSUE: reference to a compiler-generated field
-            NativeArray<ResourceBuyer> nativeArray2 = chunk.GetNativeArray<ResourceBuyer>(ref this.m_BuyerType);
-            // ISSUE: reference to a compiler-generated field
-            NativeArray<ResourceBought> nativeArray3 = chunk.GetNativeArray<ResourceBought>(ref this.m_BoughtType);
-            // ISSUE: reference to a compiler-generated field
-            BufferAccessor<TripNeeded> bufferAccessor = chunk.GetBufferAccessor<TripNeeded>(ref this.m_TripType);
-            // ISSUE: reference to a compiler-generated field
-            NativeArray<Citizen> nativeArray4 = chunk.GetNativeArray<Citizen>(ref this.m_CitizenType);
-            // ISSUE: reference to a compiler-generated field
-            NativeArray<AttendingMeeting> nativeArray5 = chunk.GetNativeArray<AttendingMeeting>(ref this.m_AttendingMeetingType);
-            // ISSUE: reference to a compiler-generated field
-            Unity.Mathematics.Random random = this.m_RandomSeed.GetRandom(unfilteredChunkIndex);
-            // ISSUE: reference to a compiler-generated method
-            this.ProcessResourceBought(unfilteredChunkIndex, nativeArray3, nativeArray1);
-            // ISSUE: reference to a compiler-generated method
-            this.ProcessResourceBuyer(chunk, unfilteredChunkIndex, nativeArray2, nativeArray1, bufferAccessor, nativeArray4, random, nativeArray5);
-        }
+		[ReadOnly]
+		public ComponentLookup<PropertyRenter> m_PropertyRenters;
 
-        private void ProcessResourceBought(
-          int unfilteredChunkIndex,
-          NativeArray<ResourceBought> resourceBuyingWithTargets,
-          NativeArray<Entity> entities)
-        {
-            for (int index = 0; index < resourceBuyingWithTargets.Length; ++index)
-            {
-                Entity entity = entities[index];
-                ResourceBought buyingWithTarget = resourceBuyingWithTargets[index];
-                // ISSUE: reference to a compiler-generated field
-                // ISSUE: reference to a compiler-generated field
-                if (this.m_PrefabRefData.HasComponent(buyingWithTarget.m_Payer) && this.m_PrefabRefData.HasComponent(buyingWithTarget.m_Seller))
-                {
-                    // ISSUE: object of a compiler-generated type is created
-                    // ISSUE: variable of a compiler-generated type
-                    RPFResourceBuyerSystem.SalesEvent salesEvent = new RPFResourceBuyerSystem.SalesEvent()
-                    {
-                        m_Amount = buyingWithTarget.m_Amount,
-                        m_Buyer = buyingWithTarget.m_Payer,
-                        m_Seller = buyingWithTarget.m_Seller,
-                        m_Resource = buyingWithTarget.m_Resource,
-                        m_Flags = RPFResourceBuyerSystem.SaleFlags.None,
-                        m_Distance = buyingWithTarget.m_Distance
-                    };
-                    // ISSUE: reference to a compiler-generated field
-                    this.m_SalesQueue.Enqueue(salesEvent);
-                }
-                // ISSUE: reference to a compiler-generated field
-                this.m_CommandBuffer.RemoveComponent<ResourceBought>(unfilteredChunkIndex, entity);
-            }
-        }
+		[ReadOnly]
+		public ComponentLookup<PrefabRef> m_Prefabs;
 
-        private void ProcessResourceBuyer(
-          ArchetypeChunk chunk,
-          int unfilteredChunkIndex,
-          NativeArray<ResourceBuyer> resourceBuyingRequests,
-          NativeArray<Entity> entities,
-          BufferAccessor<TripNeeded> tripBuffers,
-          NativeArray<Citizen> citizens,
-          Unity.Mathematics.Random random,
-          NativeArray<AttendingMeeting> meetings)
-        {
-            for (int index = 0; index < resourceBuyingRequests.Length; ++index)
-            {
-                ResourceBuyer resourceBuyingRequest = resourceBuyingRequests[index];
-                Entity entity = entities[index];
-                DynamicBuffer<TripNeeded> tripBuffer = tripBuffers[index];
-                bool virtualGood = false;
-                // ISSUE: reference to a compiler-generated field
-                // ISSUE: reference to a compiler-generated field
-                if (this.m_ResourceDatas.HasComponent(this.m_ResourcePrefabs[resourceBuyingRequest.m_ResourceNeeded]))
-                {
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    virtualGood = (double)EconomyUtils.GetWeight(resourceBuyingRequest.m_ResourceNeeded, this.m_ResourcePrefabs, ref this.m_ResourceDatas) == 0.0;
-                }
-                // ISSUE: variable of a compiler-generated type
-                RPFResourceBuyerSystem.SalesEvent salesEvent1;
-                // ISSUE: reference to a compiler-generated field
-                if (this.m_PathInformation.HasComponent(entity))
-                {
-                    // ISSUE: reference to a compiler-generated field
-                    PathInformation pathInformation = this.m_PathInformation[entity];
-                    if ((pathInformation.m_State & PathFlags.Pending) == (PathFlags)0)
-                    {
-                        Entity destination = pathInformation.m_Destination;
-                        // ISSUE: reference to a compiler-generated field
-                        bool flag1 = this.m_OutsideConnections.HasComponent(destination);
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_Properties.HasComponent(destination) | flag1)
-                        {
-                            int availableResources;
-                            if (virtualGood & flag1)
-                            {
-                                availableResources = resourceBuyingRequest.m_AmountNeeded;
-                            }
-                            else
-                            {
-                                // ISSUE: reference to a compiler-generated field
-                                DynamicBuffer<Game.Economy.Resources> resource = this.m_Resources[destination];
-                                availableResources = EconomyUtils.GetResources(resourceBuyingRequest.m_ResourceNeeded, resource);
-                                // ISSUE: reference to a compiler-generated field
-                                if (this.m_StorageCompanies.HasComponent(destination))
-                                {
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    int buyingResourcesTrucks = VehicleUtils.GetAllBuyingResourcesTrucks(destination, resourceBuyingRequest.m_ResourceNeeded, ref this.m_DeliveryTrucks, ref this.m_GuestVehicles, ref this.m_LayoutElements);
-                                    availableResources -= buyingResourcesTrucks;
-                                }
-                                if (availableResources <= 0 || !flag1 && availableResources < resourceBuyingRequest.m_AmountNeeded / 2)
-                                {
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    this.m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in this.m_PathfindTypes);
-                                    continue;
-                                }
-                            }
-                            resourceBuyingRequest.m_AmountNeeded = math.min(resourceBuyingRequest.m_AmountNeeded, availableResources);
-                                // ISSUE: reference to a compiler-generated field
-                                int num1 = this.m_ServiceAvailables.HasComponent(destination) ? 1 : 0;
-                                // ISSUE: reference to a compiler-generated field
-                                bool flag2 = this.m_StorageCompanies.HasComponent(destination);
-                                // ISSUE: variable of a compiler-generated type
-                                RPFResourceBuyerSystem.SaleFlags saleFlags = num1 != 0 ? RPFResourceBuyerSystem.SaleFlags.CommercialSeller : RPFResourceBuyerSystem.SaleFlags.None;
-                                if (virtualGood)
-                                    saleFlags |= RPFResourceBuyerSystem.SaleFlags.Virtual;
-                                if (flag1)
-                                    saleFlags |= RPFResourceBuyerSystem.SaleFlags.ImportFromOC;
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                if (this.m_Households.HasComponent(resourceBuyingRequest.m_Payer) && this.m_Resources.HasBuffer(resourceBuyingRequest.m_Payer))
-                                {
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    int num2 = math.max(0, EconomyUtils.GetResources(Resource.Money, this.m_Resources[resourceBuyingRequest.m_Payer]) - HouseholdBehaviorSystem.kMinimumShoppingMoney);
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    float marketPrice = EconomyUtils.GetMarketPrice(resourceBuyingRequest.m_ResourceNeeded, this.m_ResourcePrefabs, ref this.m_ResourceDatas);
-                                    float num3 = 1.4f;
-                                    int y = (double)num2 > 0.0 ? (int)((double)num2 / ((double)marketPrice * (double)num3)) : 0;
-                                    resourceBuyingRequest.m_AmountNeeded = math.min(resourceBuyingRequest.m_AmountNeeded, y);
-                                }
-                                bool flag3 = resourceBuyingRequest.m_AmountNeeded > 0;
-                                if (flag3)
-                                {
-                                    // ISSUE: object of a compiler-generated type is created
-                                    salesEvent1 = new RPFResourceBuyerSystem.SalesEvent();
-                                    // ISSUE: reference to a compiler-generated field
-                                    salesEvent1.m_Amount = resourceBuyingRequest.m_AmountNeeded;
-                                    // ISSUE: reference to a compiler-generated field
-                                    salesEvent1.m_Buyer = resourceBuyingRequest.m_Payer;
-                                    // ISSUE: reference to a compiler-generated field
-                                    salesEvent1.m_Seller = destination;
-                                    // ISSUE: reference to a compiler-generated field
-                                    salesEvent1.m_Resource = resourceBuyingRequest.m_ResourceNeeded;
-                                    // ISSUE: reference to a compiler-generated field
-                                    salesEvent1.m_Flags = saleFlags;
-                                    // ISSUE: reference to a compiler-generated field
-                                    salesEvent1.m_Distance = pathInformation.m_Distance;
-                                    // ISSUE: variable of a compiler-generated type
-                                    RPFResourceBuyerSystem.SalesEvent salesEvent2 = salesEvent1;
-                                    // ISSUE: reference to a compiler-generated field
-                                    this.m_SalesQueue.Enqueue(salesEvent2);
-                                }
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                this.m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in this.m_PathfindTypes);
-                                // ISSUE: reference to a compiler-generated field
-                                this.m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
-                                // ISSUE: reference to a compiler-generated field
-                                // ISSUE: reference to a compiler-generated field
-                                int population = this.m_Populations[this.m_City].m_Population;
-                                // ISSUE: reference to a compiler-generated field
-                                bool flag4 = citizens.Length > 0 && random.NextInt(100) < 100 - Mathf.RoundToInt(100f / math.max(1f, math.sqrt((float)((double)this.m_EconomyParameterData.m_TrafficReduction * (double)population * 0.10000000149011612))));
-                                if (((virtualGood ? 0 : (!flag4 ? 1 : 0)) & (flag3 ? 1 : 0)) != 0)
-                                {
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    // ISSUE: reference to a compiler-generated field
-                                    this.m_CommandBuffer.AddBuffer<CurrentTrading>(unfilteredChunkIndex, entity).Add(new CurrentTrading()
-                                    {
-                                        m_TradingResource = resourceBuyingRequest.m_ResourceNeeded,
-                                        m_TradingResourceAmount = resourceBuyingRequest.m_AmountNeeded,
-                                        m_OutsideConnectionType = this.m_OutsideConnections.HasComponent(destination) ? BuildingUtils.GetOutsideConnectionType(destination, ref this.m_PrefabRefData, ref this.m_OutsideConnectionDatas) : OutsideConnectionTransferType.None,
-                                        m_TradingStartFrameIndex = this.m_FrameIndex
-                                    });
-                                    tripBuffer.Add(new TripNeeded()
-                                    {
-                                        m_TargetAgent = destination,
-                                        m_Purpose = flag2 ? Game.Citizens.Purpose.CompanyShopping : Game.Citizens.Purpose.Shopping,
-                                        m_Data = resourceBuyingRequest.m_AmountNeeded,
-                                        m_Resource = resourceBuyingRequest.m_ResourceNeeded,
-                                        m_Priority = 128
-                                    });
-                                    // ISSUE: reference to a compiler-generated field
-                                    if (!this.m_Targets.HasComponent(entities[index]))
-                                    {
-                                        // ISSUE: reference to a compiler-generated field
-                                        this.m_CommandBuffer.AddComponent<Game.Common.Target>(unfilteredChunkIndex, entity, new Game.Common.Target()
-                                        {
-                                            m_Target = destination
-                                        });
-                                    }
-                                }
-                        }
-                        else
-                        {
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
-                            // ISSUE: reference to a compiler-generated field
-                            // ISSUE: reference to a compiler-generated field
-                            this.m_CommandBuffer.RemoveComponent(unfilteredChunkIndex, entity, in this.m_PathfindTypes);
-                            if (meetings.IsCreated)
-                            {
-                                AttendingMeeting meeting = meetings[index];
-                                // ISSUE: reference to a compiler-generated field
-                                Entity prefab = this.m_PrefabRefData[meeting.m_Meeting].m_Prefab;
-                                // ISSUE: reference to a compiler-generated field
-                                CoordinatedMeeting coordinatedMeeting = this.m_CoordinatedMeetings[meeting.m_Meeting];
-                                // ISSUE: reference to a compiler-generated field
-                                if (this.m_HaveCoordinatedMeetingDatas[prefab][coordinatedMeeting.m_Phase].m_TravelPurpose.m_Purpose == Game.Citizens.Purpose.Shopping)
-                                {
-                                    coordinatedMeeting.m_Status = MeetingStatus.Done;
-                                    // ISSUE: reference to a compiler-generated field
-                                    this.m_CoordinatedMeetings[meeting.m_Meeting] = coordinatedMeeting;
-                                }
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    if ((!this.m_HouseholdMembers.HasComponent(entity) || !this.m_TouristHouseholds.HasComponent(this.m_HouseholdMembers[entity].m_Household) && !this.m_CommuterHouseholds.HasComponent(this.m_HouseholdMembers[entity].m_Household)) && this.m_CurrentBuildings.HasComponent(entity) && this.m_OutsideConnections.HasComponent(this.m_CurrentBuildings[entity].m_CurrentBuilding) && !meetings.IsCreated)
-                    {
-                        // ISSUE: variable of a compiler-generated type
-                        RPFResourceBuyerSystem.SaleFlags saleFlags = RPFResourceBuyerSystem.SaleFlags.ImportFromOC;
-                        // ISSUE: object of a compiler-generated type is created
-                        salesEvent1 = new RPFResourceBuyerSystem.SalesEvent();
-                        // ISSUE: reference to a compiler-generated field
-                        salesEvent1.m_Amount = resourceBuyingRequest.m_AmountNeeded;
-                        // ISSUE: reference to a compiler-generated field
-                        salesEvent1.m_Buyer = resourceBuyingRequest.m_Payer;
-                        // ISSUE: reference to a compiler-generated field
-                        // ISSUE: reference to a compiler-generated field
-                        salesEvent1.m_Seller = this.m_CurrentBuildings[entity].m_CurrentBuilding;
-                        // ISSUE: reference to a compiler-generated field
-                        salesEvent1.m_Resource = resourceBuyingRequest.m_ResourceNeeded;
-                        // ISSUE: reference to a compiler-generated field
-                        salesEvent1.m_Flags = saleFlags;
-                        // ISSUE: reference to a compiler-generated field
-                        salesEvent1.m_Distance = 0.0f;
-                        // ISSUE: variable of a compiler-generated type
-                        RPFResourceBuyerSystem.SalesEvent salesEvent3 = salesEvent1;
-                        // ISSUE: reference to a compiler-generated field
-                        this.m_SalesQueue.Enqueue(salesEvent3);
-                        // ISSUE: reference to a compiler-generated field
-                        this.m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
-                    }
-                    else
-                    {
-                        Citizen citizen1 = new Citizen();
-                        if (citizens.Length > 0)
-                        {
-                            Citizen citizen2 = citizens[index];
-                            // ISSUE: reference to a compiler-generated field
-                            Entity household1 = this.m_HouseholdMembers[entity].m_Household;
-                            // ISSUE: reference to a compiler-generated field
-                            Household household2 = this.m_Households[household1];
-                            // ISSUE: reference to a compiler-generated field
-                            DynamicBuffer<HouseholdCitizen> householdCitizen = this.m_HouseholdCitizens[household1];
-                            // ISSUE: reference to a compiler-generated method
-                            this.FindShopForCitizen(ref random, chunk, unfilteredChunkIndex, entity, resourceBuyingRequest.m_ResourceNeeded, resourceBuyingRequest.m_AmountNeeded, resourceBuyingRequest.m_Flags, citizen2, household2, householdCitizen.Length, virtualGood);
-                        }
-                        else
-                        {
-                            // ISSUE: reference to a compiler-generated method
-                            this.FindShopForCompany(chunk, unfilteredChunkIndex, entity, resourceBuyingRequest.m_ResourceNeeded, resourceBuyingRequest.m_AmountNeeded, resourceBuyingRequest.m_Flags, virtualGood);
-                        }
-                    }
-                }
-            }
-        }
+		[ReadOnly]
+		public ComponentLookup<ServiceCompanyData> m_ServiceCompanies;
 
-        private void FindShopForCitizen(
-          ref Unity.Mathematics.Random random,
-          ArchetypeChunk chunk,
-          int index,
-          Entity buyer,
-          Resource resource,
-          int amount,
-          SetupTargetFlags flags,
-          Citizen citizenData,
-          Household householdData,
-          int householdCitizenCount,
-          bool virtualGood)
-        {
-            if (virtualGood)
-                flags |= SetupTargetFlags.Import;
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            this.m_CommandBuffer.AddComponent(index, buyer, in this.m_PathfindTypes);
-            // ISSUE: reference to a compiler-generated field
-            this.m_CommandBuffer.SetComponent<PathInformation>(index, buyer, new PathInformation()
-            {
-                m_State = PathFlags.Pending
-            });
-            CreatureData creatureData;
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated method
-            Entity entity = ObjectEmergeSystem.SelectResidentPrefab(citizenData, this.m_HumanChunks, this.m_EntityType, ref this.m_CreatureDataType, ref this.m_ResidentDataType, out creatureData, out PseudoRandomSeed _);
-            HumanData humanData = new HumanData();
-            if (entity != Entity.Null)
-            {
-                // ISSUE: reference to a compiler-generated field
-                humanData = this.m_PrefabHumanData[entity];
-            }
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            PathfindParameters parameters = new PathfindParameters()
-            {
-                m_MaxSpeed = (float2)277.777771f,
-                m_WalkSpeed = (float2)humanData.m_WalkSpeed,
-                m_Weights = CitizenUtils.GetPathfindWeights(citizenData, householdData, householdCitizenCount),
-                m_Methods = PathMethod.Pedestrian | PathMethod.Taxi | RouteUtils.GetPublicTransportMethods(this.m_TimeOfDay),
-                m_TaxiIgnoredRules = VehicleUtils.GetIgnoredPathfindRulesTaxiDefaults(),
-                m_MaxCost = this.m_TripPriorityParameters.GetMaxCost(this.m_TripPriorityParameters.m_PriorityShopping)
-            };
-            SetupQueueTarget setupQueueTarget = new SetupQueueTarget();
-            setupQueueTarget.m_Type = SetupTargetType.CurrentLocation;
-            setupQueueTarget.m_Methods = PathMethod.Pedestrian;
-            setupQueueTarget.m_RandomCost = 30f;
-            SetupQueueTarget origin = setupQueueTarget;
-            setupQueueTarget = new SetupQueueTarget();
-            setupQueueTarget.m_Type = SetupTargetType.ResourceSeller;
-            setupQueueTarget.m_Methods = PathMethod.Pedestrian;
-            setupQueueTarget.m_Resource = resource;
-            setupQueueTarget.m_Value = amount;
-            setupQueueTarget.m_Flags = flags;
-            setupQueueTarget.m_RandomCost = 30f;
-            setupQueueTarget.m_ActivityMask = creatureData.m_SupportedActivities;
-            SetupQueueTarget destination = setupQueueTarget;
-            if (virtualGood)
-                parameters.m_PathfindFlags |= PathfindFlags.SkipPathfind;
-            Entity property = Entity.Null;
-            HouseholdMember componentData1;
-            PropertyRenter componentData2;
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            if (this.m_HouseholdMembers.TryGetComponent(buyer, out componentData1) && this.m_Properties.TryGetComponent(componentData1.m_Household, out componentData2))
-            {
-                property = componentData2.m_Property;
-                parameters.m_Authorization1 = componentData2.m_Property;
-            }
-            // ISSUE: reference to a compiler-generated field
-            if (this.m_Workers.HasComponent(buyer))
-            {
-                // ISSUE: reference to a compiler-generated field
-                Worker worker = this.m_Workers[buyer];
-                // ISSUE: reference to a compiler-generated field
-                // ISSUE: reference to a compiler-generated field
-                parameters.m_Authorization2 = !this.m_Properties.HasComponent(worker.m_Workplace) ? worker.m_Workplace : this.m_Properties[worker.m_Workplace].m_Property;
-            }
-            // ISSUE: reference to a compiler-generated field
-            if (this.m_CarKeepers.IsComponentEnabled(buyer))
-            {
-                // ISSUE: reference to a compiler-generated field
-                Entity car = this.m_CarKeepers[buyer].m_Car;
-                // ISSUE: reference to a compiler-generated field
-                if (this.m_ParkedCarData.HasComponent(car))
-                {
-                    // ISSUE: reference to a compiler-generated field
-                    PrefabRef prefabRef = this.m_PrefabRefData[car];
-                    // ISSUE: reference to a compiler-generated field
-                    ParkedCar parkedCar = this.m_ParkedCarData[car];
-                    // ISSUE: reference to a compiler-generated field
-                    CarData carData = this.m_PrefabCarData[prefabRef.m_Prefab];
-                    parameters.m_MaxSpeed.x = carData.m_MaxSpeed;
-                    parameters.m_ParkingTarget = parkedCar.m_Lane;
-                    parameters.m_ParkingDelta = parkedCar.m_CurvePosition;
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    parameters.m_ParkingSize = VehicleUtils.GetParkingSize(car, ref this.m_PrefabRefData, ref this.m_ObjectGeometryData);
-                    parameters.m_Methods |= VehicleUtils.GetPathMethods(carData) | PathMethod.Parking;
-                    parameters.m_IgnoredRules = VehicleUtils.GetIgnoredPathfindRules(carData);
-                    Game.Vehicles.PersonalCar componentData3;
-                    // ISSUE: reference to a compiler-generated field
-                    if (this.m_PersonalCarData.TryGetComponent(car, out componentData3) && (componentData3.m_State & PersonalCarFlags.HomeTarget) == (PersonalCarFlags)0)
-                        parameters.m_PathfindFlags |= PathfindFlags.ParkingReset;
-                }
-            }
-            else
-            {
-                // ISSUE: reference to a compiler-generated field
-                if (this.m_BicycleOwners.IsComponentEnabled(buyer))
-                {
-                    // ISSUE: reference to a compiler-generated field
-                    Entity bicycle = this.m_BicycleOwners[buyer].m_Bicycle;
-                    PrefabRef componentData4;
-                    CurrentBuilding componentData5;
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    if (!this.m_PrefabRefData.TryGetComponent(bicycle, out componentData4) && this.m_CurrentBuildings.TryGetComponent(buyer, out componentData5) && componentData5.m_CurrentBuilding == property)
-                    {
-                        Unity.Mathematics.Random pseudoRandom = citizenData.GetPseudoRandom(CitizenPseudoRandom.BicycleModel);
-                        // ISSUE: reference to a compiler-generated field
-                        componentData4.m_Prefab = this.m_PersonalCarSelectData.SelectVehiclePrefab(ref pseudoRandom, 1, 0, true, false, true, out Entity _);
-                    }
-                    CarData componentData6;
-                    ObjectGeometryData componentData7;
-                    // ISSUE: reference to a compiler-generated field
-                    // ISSUE: reference to a compiler-generated field
-                    if (this.m_PrefabCarData.TryGetComponent(componentData4.m_Prefab, out componentData6) && this.m_ObjectGeometryData.TryGetComponent(componentData4.m_Prefab, out componentData7))
-                    {
-                        parameters.m_MaxSpeed.x = componentData6.m_MaxSpeed;
-                        parameters.m_ParkingSize = VehicleUtils.GetParkingSize(componentData7, out float _);
-                        parameters.m_Methods |= PathMethod.Bicycle | PathMethod.BicycleParking;
-                        parameters.m_IgnoredRules = VehicleUtils.GetIgnoredPathfindRulesBicycleDefaults();
-                        ParkedCar componentData8;
-                        // ISSUE: reference to a compiler-generated field
-                        if (this.m_ParkedCarData.TryGetComponent(bicycle, out componentData8))
-                        {
-                            parameters.m_ParkingTarget = componentData8.m_Lane;
-                            parameters.m_ParkingDelta = componentData8.m_CurvePosition;
-                            Game.Vehicles.PersonalCar componentData9;
-                            // ISSUE: reference to a compiler-generated field
-                            if (this.m_PersonalCarData.TryGetComponent(bicycle, out componentData9) && (componentData9.m_State & PersonalCarFlags.HomeTarget) == (PersonalCarFlags)0)
-                                parameters.m_PathfindFlags |= PathfindFlags.ParkingReset;
-                        }
-                        else
-                        {
-                            origin.m_Methods |= PathMethod.Bicycle;
-                            origin.m_RoadTypes |= RoadTypes.Bicycle;
-                        }
-                    }
-                }
-            }
-            // ISSUE: reference to a compiler-generated field
-            this.m_PathfindQueue.Enqueue(new SetupQueueItem(buyer, parameters, origin, destination));
-        }
+		[ReadOnly]
+		public BufferLookup<OwnedVehicle> m_OwnedVehicles;
 
-        private void FindShopForCompany(
-          ArchetypeChunk chunk,
-          int index,
-          Entity buyer,
-          Resource resource,
-          int amount,
-          SetupTargetFlags flags,
-          bool virtualGood)
-        {
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            this.m_CommandBuffer.AddComponent(index, buyer, in this.m_PathfindTypes);
-            // ISSUE: reference to a compiler-generated field
-            this.m_CommandBuffer.SetComponent<PathInformation>(index, buyer, new PathInformation()
-            {
-                m_State = PathFlags.Pending
-            });
-            // ISSUE: reference to a compiler-generated field
-            // ISSUE: reference to a compiler-generated field
-            float transportCost = EconomyUtils.GetTransportCost(1f, amount, this.m_ResourceDatas[this.m_ResourcePrefabs[resource]].m_Weight, StorageTransferFlags.Car);
-            PathfindParameters parameters = new PathfindParameters()
-            {
-                m_MaxSpeed = (float2)111.111115f,
-                m_WalkSpeed = (float2)5.555556f,
-                m_Weights = new PathfindWeights(0.01f, 0.01f, transportCost, 0.01f),
-                m_Methods = PathMethod.Road | PathMethod.CargoLoading,
-                m_IgnoredRules = RuleFlags.ForbidSlowTraffic | RuleFlags.AvoidBicycles
-            };
-            SetupQueueTarget origin = new SetupQueueTarget()
-            {
-                m_Type = SetupTargetType.CurrentLocation,
-                m_Methods = PathMethod.Road | PathMethod.CargoLoading,
-                m_RoadTypes = RoadTypes.Car
-            };
-            SetupQueueTarget destination = new SetupQueueTarget()
-            {
-                m_Type = SetupTargetType.ResourceSeller,
-                m_Methods = PathMethod.Road | PathMethod.CargoLoading,
-                m_RoadTypes = RoadTypes.Car,
-                m_Resource = resource,
-                m_Value = amount,
-                m_Flags = flags
-            };
-            if (virtualGood)
-                parameters.m_PathfindFlags |= PathfindFlags.SkipPathfind;
-            // ISSUE: reference to a compiler-generated field
-            this.m_PathfindQueue.Enqueue(new SetupQueueItem(buyer, parameters, origin, destination));
-        }
+		[ReadOnly]
+		public BufferLookup<HouseholdCitizen> m_HouseholdCitizens;
 
-        void IJobChunk.Execute(
-          in ArchetypeChunk chunk,
-          int unfilteredChunkIndex,
-          bool useEnabledMask,
-          in v128 chunkEnabledMask)
-        {
-            // ISSUE: reference to a compiler-generated method
-            this.Execute(in chunk, unfilteredChunkIndex, useEnabledMask, in chunkEnabledMask);
-        }
-    }
+		[ReadOnly]
+		public BufferLookup<HouseholdAnimal> m_HouseholdAnimals;
 
-    private struct TypeHandle
-    {
-        [ReadOnly]
-        public EntityTypeHandle __Unity_Entities_Entity_TypeHandle;
-        [ReadOnly]
-        public ComponentTypeHandle<ResourceBuyer> __Game_Companies_ResourceBuyer_RO_ComponentTypeHandle;
-        [ReadOnly]
-        public ComponentTypeHandle<ResourceBought> __Game_Citizens_ResourceBought_RO_ComponentTypeHandle;
-        public BufferTypeHandle<TripNeeded> __Game_Citizens_TripNeeded_RW_BufferTypeHandle;
-        [ReadOnly]
-        public ComponentTypeHandle<Citizen> __Game_Citizens_Citizen_RO_ComponentTypeHandle;
-        [ReadOnly]
-        public ComponentTypeHandle<CreatureData> __Game_Prefabs_CreatureData_RO_ComponentTypeHandle;
-        [ReadOnly]
-        public ComponentTypeHandle<ResidentData> __Game_Prefabs_ResidentData_RO_ComponentTypeHandle;
-        [ReadOnly]
-        public ComponentTypeHandle<AttendingMeeting> __Game_Citizens_AttendingMeeting_RO_ComponentTypeHandle;
-        [ReadOnly]
-        public ComponentLookup<ServiceAvailable> __Game_Companies_ServiceAvailable_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<PathInformation> __Game_Pathfind_PathInformation_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<PropertyRenter> __Game_Buildings_PropertyRenter_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<CarKeeper> __Game_Citizens_CarKeeper_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<BicycleOwner> __Game_Citizens_BicycleOwner_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<ParkedCar> __Game_Vehicles_ParkedCar_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Game.Vehicles.PersonalCar> __Game_Vehicles_PersonalCar_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Game.Common.Target> __Game_Common_Target_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<CurrentBuilding> __Game_Citizens_CurrentBuilding_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Game.Objects.OutsideConnection> __Game_Objects_OutsideConnection_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<HouseholdMember> __Game_Citizens_HouseholdMember_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Household> __Game_Citizens_Household_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<TouristHousehold> __Game_Citizens_TouristHousehold_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<CommuterHousehold> __Game_Citizens_CommuterHousehold_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Worker> __Game_Citizens_Worker_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Game.Vehicles.DeliveryTruck> __Game_Vehicles_DeliveryTruck_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Game.Companies.StorageCompany> __Game_Companies_StorageCompany_RO_ComponentLookup;
-        [ReadOnly]
-        public BufferLookup<Game.Economy.Resources> __Game_Economy_Resources_RO_BufferLookup;
-        [ReadOnly]
-        public BufferLookup<HouseholdCitizen> __Game_Citizens_HouseholdCitizen_RO_BufferLookup;
-        [ReadOnly]
-        public BufferLookup<OwnedVehicle> __Game_Vehicles_OwnedVehicle_RO_BufferLookup;
-        [ReadOnly]
-        public BufferLookup<GuestVehicle> __Game_Vehicles_GuestVehicle_RO_BufferLookup;
-        [ReadOnly]
-        public BufferLookup<LayoutElement> __Game_Vehicles_LayoutElement_RO_BufferLookup;
-        [ReadOnly]
-        public ComponentLookup<ResourceData> __Game_Prefabs_ResourceData_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<PrefabRef> __Game_Prefabs_PrefabRef_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<CarData> __Game_Prefabs_CarData_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<ObjectGeometryData> __Game_Prefabs_ObjectGeometryData_RO_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<HumanData> __Game_Prefabs_HumanData_RO_ComponentLookup;
-        public ComponentLookup<CoordinatedMeeting> __Game_Citizens_CoordinatedMeeting_RW_ComponentLookup;
-        [ReadOnly]
-        public BufferLookup<HaveCoordinatedMeetingData> __Game_Prefabs_HaveCoordinatedMeetingData_RO_BufferLookup;
-        [ReadOnly]
-        public ComponentLookup<OutsideConnectionData> __Game_Prefabs_OutsideConnectionData_RO_ComponentLookup;
-        public ComponentLookup<Population> __Game_City_Population_RW_ComponentLookup;
-        public BufferLookup<Game.Economy.Resources> __Game_Economy_Resources_RW_BufferLookup;
-        public ComponentLookup<ServiceAvailable> __Game_Companies_ServiceAvailable_RW_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Game.Objects.Transform> __Game_Objects_Transform_RO_ComponentLookup;
-        [ReadOnly]
-        public BufferLookup<HouseholdAnimal> __Game_Citizens_HouseholdAnimal_RO_BufferLookup;
-        [ReadOnly]
-        public ComponentLookup<ServiceCompanyData> __Game_Companies_ServiceCompanyData_RO_ComponentLookup;
-        public ComponentLookup<Household> __Game_Citizens_Household_RW_ComponentLookup;
-        public ComponentLookup<BuyingCompany> __Game_Companies_BuyingCompany_RW_ComponentLookup;
-        public BufferLookup<TradeCost> __Game_Companies_TradeCost_RW_BufferLookup;
-        public ComponentLookup<CompanyStatisticData> __Game_Companies_CompanyStatisticData_RW_ComponentLookup;
-        [ReadOnly]
-        public ComponentLookup<Population> __Game_City_Population_RO_ComponentLookup;
+		[ReadOnly]
+		public ComponentLookup<ResourceData> m_ResourceDatas;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void __AssignHandles(ref SystemState state)
-        {
-            // ISSUE: reference to a compiler-generated field
-            this.__Unity_Entities_Entity_TypeHandle = state.GetEntityTypeHandle();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_ResourceBuyer_RO_ComponentTypeHandle = state.GetComponentTypeHandle<ResourceBuyer>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_ResourceBought_RO_ComponentTypeHandle = state.GetComponentTypeHandle<ResourceBought>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_TripNeeded_RW_BufferTypeHandle = state.GetBufferTypeHandle<TripNeeded>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_Citizen_RO_ComponentTypeHandle = state.GetComponentTypeHandle<Citizen>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_CreatureData_RO_ComponentTypeHandle = state.GetComponentTypeHandle<CreatureData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_ResidentData_RO_ComponentTypeHandle = state.GetComponentTypeHandle<ResidentData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_AttendingMeeting_RO_ComponentTypeHandle = state.GetComponentTypeHandle<AttendingMeeting>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_ServiceAvailable_RO_ComponentLookup = state.GetComponentLookup<ServiceAvailable>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Pathfind_PathInformation_RO_ComponentLookup = state.GetComponentLookup<PathInformation>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Buildings_PropertyRenter_RO_ComponentLookup = state.GetComponentLookup<PropertyRenter>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_CarKeeper_RO_ComponentLookup = state.GetComponentLookup<CarKeeper>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_BicycleOwner_RO_ComponentLookup = state.GetComponentLookup<BicycleOwner>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Vehicles_ParkedCar_RO_ComponentLookup = state.GetComponentLookup<ParkedCar>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Vehicles_PersonalCar_RO_ComponentLookup = state.GetComponentLookup<Game.Vehicles.PersonalCar>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Common_Target_RO_ComponentLookup = state.GetComponentLookup<Game.Common.Target>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_CurrentBuilding_RO_ComponentLookup = state.GetComponentLookup<CurrentBuilding>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Objects_OutsideConnection_RO_ComponentLookup = state.GetComponentLookup<Game.Objects.OutsideConnection>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_HouseholdMember_RO_ComponentLookup = state.GetComponentLookup<HouseholdMember>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_Household_RO_ComponentLookup = state.GetComponentLookup<Household>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_TouristHousehold_RO_ComponentLookup = state.GetComponentLookup<TouristHousehold>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_CommuterHousehold_RO_ComponentLookup = state.GetComponentLookup<CommuterHousehold>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_Worker_RO_ComponentLookup = state.GetComponentLookup<Worker>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Vehicles_DeliveryTruck_RO_ComponentLookup = state.GetComponentLookup<Game.Vehicles.DeliveryTruck>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_StorageCompany_RO_ComponentLookup = state.GetComponentLookup<Game.Companies.StorageCompany>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Economy_Resources_RO_BufferLookup = state.GetBufferLookup<Game.Economy.Resources>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_HouseholdCitizen_RO_BufferLookup = state.GetBufferLookup<HouseholdCitizen>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Vehicles_OwnedVehicle_RO_BufferLookup = state.GetBufferLookup<OwnedVehicle>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Vehicles_GuestVehicle_RO_BufferLookup = state.GetBufferLookup<GuestVehicle>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Vehicles_LayoutElement_RO_BufferLookup = state.GetBufferLookup<LayoutElement>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_ResourceData_RO_ComponentLookup = state.GetComponentLookup<ResourceData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_PrefabRef_RO_ComponentLookup = state.GetComponentLookup<PrefabRef>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_CarData_RO_ComponentLookup = state.GetComponentLookup<CarData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_ObjectGeometryData_RO_ComponentLookup = state.GetComponentLookup<ObjectGeometryData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_HumanData_RO_ComponentLookup = state.GetComponentLookup<HumanData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_CoordinatedMeeting_RW_ComponentLookup = state.GetComponentLookup<CoordinatedMeeting>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_HaveCoordinatedMeetingData_RO_BufferLookup = state.GetBufferLookup<HaveCoordinatedMeetingData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Prefabs_OutsideConnectionData_RO_ComponentLookup = state.GetComponentLookup<OutsideConnectionData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_City_Population_RW_ComponentLookup = state.GetComponentLookup<Population>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Economy_Resources_RW_BufferLookup = state.GetBufferLookup<Game.Economy.Resources>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_ServiceAvailable_RW_ComponentLookup = state.GetComponentLookup<ServiceAvailable>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Objects_Transform_RO_ComponentLookup = state.GetComponentLookup<Game.Objects.Transform>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_HouseholdAnimal_RO_BufferLookup = state.GetBufferLookup<HouseholdAnimal>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_ServiceCompanyData_RO_ComponentLookup = state.GetComponentLookup<ServiceCompanyData>(true);
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Citizens_Household_RW_ComponentLookup = state.GetComponentLookup<Household>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_BuyingCompany_RW_ComponentLookup = state.GetComponentLookup<BuyingCompany>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_TradeCost_RW_BufferLookup = state.GetBufferLookup<TradeCost>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_Companies_CompanyStatisticData_RW_ComponentLookup = state.GetComponentLookup<CompanyStatisticData>();
-            // ISSUE: reference to a compiler-generated field
-            this.__Game_City_Population_RO_ComponentLookup = state.GetComponentLookup<Population>(true);
-        }
-    }
+		[ReadOnly]
+		public ComponentLookup<Game.Companies.StorageCompany> m_Storages;
+
+		public ComponentLookup<CompanyStatisticData> m_CompanyStatistics;
+
+		public BufferLookup<TradeCost> m_TradeCosts;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Objects.OutsideConnection> m_OutsideConnections;
+
+		[ReadOnly]
+		public ResourcePrefabs m_ResourcePrefabs;
+
+		[ReadOnly]
+		public PersonalCarSelectData m_PersonalCarSelectData;
+
+		[ReadOnly]
+		public ComponentLookup<Population> m_PopulationData;
+
+		public NativeArray<int> m_CitizenConsumptionAccumulator;
+
+		public Entity m_PopulationEntity;
+
+		public RandomSeed m_RandomSeed;
+
+		public EntityCommandBuffer m_CommandBuffer;
+
+		[ReadOnly]
+		public uint m_FrameIndex;
+
+		public void Execute()
+		{
+			Unity.Mathematics.Random random = m_RandomSeed.GetRandom(0);
+			_ = m_PopulationData[m_PopulationEntity];
+			SalesEvent item;
+			while (m_SalesQueue.TryDequeue(out item))
+			{
+				if (!m_Resources.HasBuffer(item.m_Buyer) || item.m_Amount == 0)
+				{
+					continue;
+				}
+				bool flag = (item.m_Flags & SaleFlags.CommercialSeller) != 0;
+				float num = (flag ? EconomyUtils.GetMarketPrice(item.m_Resource, m_ResourcePrefabs, ref m_ResourceDatas) : EconomyUtils.GetIndustrialPrice(item.m_Resource, m_ResourcePrefabs, ref m_ResourceDatas)) * (float)item.m_Amount;
+				if (m_TradeCosts.HasBuffer(item.m_Seller))
+				{
+					DynamicBuffer<TradeCost> costs = m_TradeCosts[item.m_Seller];
+					TradeCost tradeCost = EconomyUtils.GetTradeCost(item.m_Resource, costs);
+					num += (float)item.m_Amount * tradeCost.m_BuyCost;
+					float weight = EconomyUtils.GetWeight(item.m_Resource, m_ResourcePrefabs, ref m_ResourceDatas);
+					Assert.IsTrue(item.m_Amount != -1);
+					float num2 = (float)EconomyUtils.GetTransportCost(item.m_Distance, item.m_Resource, item.m_Amount, weight) / (1f + (float)item.m_Amount);
+					TradeCost newcost = default(TradeCost);
+					if (m_TradeCosts.HasBuffer(item.m_Buyer))
+					{
+						newcost = EconomyUtils.GetTradeCost(item.m_Resource, m_TradeCosts[item.m_Buyer]);
+					}
+					if (!m_OutsideConnections.HasComponent(item.m_Seller) && !flag)
+					{
+						tradeCost.m_SellCost = math.lerp(tradeCost.m_SellCost, num2 + newcost.m_SellCost, 0.5f);
+						EconomyUtils.SetTradeCost(item.m_Resource, tradeCost, costs, keepLastTime: true);
+					}
+					if (m_TradeCosts.HasBuffer(item.m_Buyer) && !m_OutsideConnections.HasComponent(item.m_Buyer))
+					{
+						if (num2 + tradeCost.m_BuyCost < newcost.m_BuyCost)
+						{
+							newcost.m_BuyCost = num2 + tradeCost.m_BuyCost;
+						}
+						else
+						{
+							newcost.m_BuyCost = math.lerp(newcost.m_BuyCost, num2 + tradeCost.m_BuyCost, 0.5f);
+						}
+						EconomyUtils.SetTradeCost(item.m_Resource, newcost, m_TradeCosts[item.m_Buyer], keepLastTime: true);
+					}
+				}
+				if ((item.m_Flags & SaleFlags.ImportFromOC) == 0 && m_Resources.HasBuffer(item.m_Seller) && EconomyUtils.GetResources(item.m_Resource, m_Resources[item.m_Seller]) <= 0)
+				{
+					continue;
+				}
+				if (flag && m_Services.HasComponent(item.m_Seller) && m_PropertyRenters.HasComponent(item.m_Seller))
+				{
+					Entity prefab = m_Prefabs[item.m_Seller].m_Prefab;
+					ServiceAvailable value = m_Services[item.m_Seller];
+					ServiceCompanyData serviceCompanyData = m_ServiceCompanies[prefab];
+					num *= EconomyUtils.GetServicePriceMultiplier(value.m_ServiceAvailable, serviceCompanyData.m_MaxService);
+					value.m_ServiceAvailable = math.max(0, Mathf.RoundToInt(value.m_ServiceAvailable - item.m_Amount));
+					if (value.m_MeanPriority > 0f)
+					{
+						value.m_MeanPriority = math.min(1f, math.lerp(value.m_MeanPriority, (float)value.m_ServiceAvailable / (float)serviceCompanyData.m_MaxService, 0.1f));
+					}
+					else
+					{
+						value.m_MeanPriority = math.min(1f, (float)value.m_ServiceAvailable / (float)serviceCompanyData.m_MaxService);
+					}
+					m_Services[item.m_Seller] = value;
+				}
+				if (m_Resources.HasBuffer(item.m_Seller) && !m_Storages.HasComponent(item.m_Seller))
+				{
+					DynamicBuffer<Game.Economy.Resources> resources = m_Resources[item.m_Seller];
+					int resources2 = EconomyUtils.GetResources(item.m_Resource, resources);
+					EconomyUtils.AddResources(item.m_Resource, -math.min(resources2, Mathf.RoundToInt(item.m_Amount)), resources);
+				}
+				EconomyUtils.AddResources(Resource.Money, -Mathf.RoundToInt(num), m_Resources[item.m_Buyer]);
+				if (m_Households.HasComponent(item.m_Buyer))
+				{
+					Household value2 = m_Households[item.m_Buyer];
+					value2.m_Resources = (int)math.clamp((long)((float)value2.m_Resources + num), -2147483648L, 2147483647L);
+					value2.m_ShoppedValuePerDay += (uint)num;
+					m_Households[item.m_Buyer] = value2;
+					int resourceIndex = EconomyUtils.GetResourceIndex(item.m_Resource);
+					m_CitizenConsumptionAccumulator[resourceIndex] += item.m_Amount;
+				}
+				else if (m_BuyingCompanies.HasComponent(item.m_Buyer))
+				{
+					BuyingCompany value3 = m_BuyingCompanies[item.m_Buyer];
+					value3.m_LastTradePartner = item.m_Seller;
+					m_BuyingCompanies[item.m_Buyer] = value3;
+					if ((item.m_Flags & SaleFlags.Virtual) != SaleFlags.None)
+					{
+						EconomyUtils.AddResources(item.m_Resource, item.m_Amount, m_Resources[item.m_Buyer]);
+					}
+				}
+				if (!m_Storages.HasComponent(item.m_Seller) && m_PropertyRenters.HasComponent(item.m_Seller))
+				{
+					DynamicBuffer<Game.Economy.Resources> resources3 = m_Resources[item.m_Seller];
+					EconomyUtils.AddResources(Resource.Money, Mathf.RoundToInt(num), resources3);
+				}
+				if (m_CompanyStatistics.HasComponent(item.m_Seller))
+				{
+					CompanyStatisticData value4 = m_CompanyStatistics[item.m_Seller];
+					value4.m_CurrentNumberOfCustomers++;
+					m_CompanyStatistics[item.m_Seller] = value4;
+				}
+				if (m_CompanyStatistics.HasComponent(item.m_Buyer))
+				{
+					CompanyStatisticData value5 = m_CompanyStatistics[item.m_Buyer];
+					value5.m_CurrentCostOfBuyingResources += math.abs((int)num);
+					m_CompanyStatistics[item.m_Buyer] = value5;
+				}
+				if (item.m_Resource != Resource.Vehicles || item.m_Amount != HouseholdBehaviorSystem.kCarAmount || !m_PropertyRenters.HasComponent(item.m_Seller))
+				{
+					continue;
+				}
+				Entity property = m_PropertyRenters[item.m_Seller].m_Property;
+				if (!m_TransformDatas.HasComponent(property) || !m_HouseholdCitizens.HasBuffer(item.m_Buyer))
+				{
+					continue;
+				}
+				Entity entity = item.m_Buyer;
+				Game.Objects.Transform transform = m_TransformDatas[property];
+				int length = m_HouseholdCitizens[entity].Length;
+				int num3 = (m_HouseholdAnimals.HasBuffer(entity) ? m_HouseholdAnimals[entity].Length : 0);
+				int passengerAmount;
+				int num4;
+				if (m_OwnedVehicles.HasBuffer(entity) && m_OwnedVehicles[entity].Length >= 1)
+				{
+					passengerAmount = random.NextInt(1, 1 + length);
+					num4 = random.NextInt(1, 2 + num3);
+				}
+				else
+				{
+					passengerAmount = length;
+					num4 = 1 + num3;
+				}
+				if (random.NextInt(20) == 0)
+				{
+					num4 += 5;
+				}
+				Entity entity2 = m_PersonalCarSelectData.CreateVehicle(m_CommandBuffer, ref random, passengerAmount, num4, avoidTrailers: true, noSlowVehicles: false, bicycle: false, transform, property, Entity.Null, (PersonalCarFlags)0u, stopped: true);
+				if (entity2 != Entity.Null)
+				{
+					m_CommandBuffer.AddComponent(entity2, new Owner(entity));
+					if (!m_OwnedVehicles.HasBuffer(entity))
+					{
+						m_CommandBuffer.AddBuffer<OwnedVehicle>(entity);
+					}
+				}
+			}
+		}
+	}
+
+	[BurstCompile]
+	private struct HandleBuyersJob : IJobChunk
+	{
+		[ReadOnly]
+		public ComponentTypeHandle<ResourceBuyer> m_BuyerType;
+
+		[ReadOnly]
+		public ComponentTypeHandle<ResourceBought> m_BoughtType;
+
+		[ReadOnly]
+		public EntityTypeHandle m_EntityType;
+
+		public BufferTypeHandle<TripNeeded> m_TripType;
+
+		[ReadOnly]
+		public ComponentTypeHandle<Citizen> m_CitizenType;
+
+		[ReadOnly]
+		public ComponentTypeHandle<CreatureData> m_CreatureDataType;
+
+		[ReadOnly]
+		public ComponentTypeHandle<ResidentData> m_ResidentDataType;
+
+		[ReadOnly]
+		public ComponentTypeHandle<AttendingMeeting> m_AttendingMeetingType;
+
+		[ReadOnly]
+		public ComponentLookup<PathInformation> m_PathInformation;
+
+		[ReadOnly]
+		public ComponentLookup<PropertyRenter> m_Properties;
+
+		[ReadOnly]
+		public ComponentLookup<ServiceAvailable> m_ServiceAvailables;
+
+		[ReadOnly]
+		public ComponentLookup<CarKeeper> m_CarKeepers;
+
+		[ReadOnly]
+		public ComponentLookup<BicycleOwner> m_BicycleOwners;
+
+		[ReadOnly]
+		public ComponentLookup<ParkedCar> m_ParkedCarData;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Vehicles.PersonalCar> m_PersonalCarData;
+
+		[ReadOnly]
+		public ComponentLookup<Target> m_Targets;
+
+		[ReadOnly]
+		public ComponentLookup<OnlineShopping> m_OnlineShoppings;
+
+		[ReadOnly]
+		public ComponentLookup<CurrentBuilding> m_CurrentBuildings;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Objects.OutsideConnection> m_OutsideConnections;
+
+		[ReadOnly]
+		public ComponentLookup<HouseholdMember> m_HouseholdMembers;
+
+		[ReadOnly]
+		public ComponentLookup<Household> m_Households;
+
+		[ReadOnly]
+		public ComponentLookup<TouristHousehold> m_TouristHouseholds;
+
+		[ReadOnly]
+		public ComponentLookup<CommuterHousehold> m_CommuterHouseholds;
+
+		[ReadOnly]
+		public ComponentLookup<Worker> m_Workers;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Vehicles.DeliveryTruck> m_DeliveryTrucks;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Companies.StorageCompany> m_StorageCompanies;
+
+		[ReadOnly]
+		public BufferLookup<Game.Economy.Resources> m_Resources;
+
+		[ReadOnly]
+		public BufferLookup<HouseholdCitizen> m_HouseholdCitizens;
+
+		[ReadOnly]
+		public BufferLookup<OwnedVehicle> m_OwnedVehicles;
+
+		[ReadOnly]
+		public BufferLookup<GuestVehicle> m_GuestVehicles;
+
+		[ReadOnly]
+		public BufferLookup<LayoutElement> m_LayoutElements;
+
+		[NativeDisableParallelForRestriction]
+		public ComponentLookup<CoordinatedMeeting> m_CoordinatedMeetings;
+
+		[ReadOnly]
+		public BufferLookup<HaveCoordinatedMeetingData> m_HaveCoordinatedMeetingDatas;
+
+		[ReadOnly]
+		public ResourcePrefabs m_ResourcePrefabs;
+
+		[ReadOnly]
+		public ComponentLookup<ResourceData> m_ResourceDatas;
+
+		[ReadOnly]
+		public ComponentLookup<PrefabRef> m_PrefabRefData;
+
+		[ReadOnly]
+		public ComponentLookup<CarData> m_PrefabCarData;
+
+		[ReadOnly]
+		public ComponentLookup<ObjectGeometryData> m_ObjectGeometryData;
+
+		[ReadOnly]
+		public ComponentLookup<OutsideConnectionData> m_OutsideConnectionDatas;
+
+		[ReadOnly]
+		public ComponentLookup<HumanData> m_PrefabHumanData;
+
+		[ReadOnly]
+		public ComponentLookup<Population> m_Populations;
+
+		[ReadOnly]
+		public ComponentLookup<CurrentDistrict> m_CurrentDistrictData;
+
+		[ReadOnly]
+		public ComponentLookup<CurrentOverlayDistrict> m_CurrentOverlayDistrictData;
+
+		[ReadOnly]
+		public BufferLookup<DistrictModifier> m_DistrictModifiers;
+
+		[ReadOnly]
+		public float m_TimeOfDay;
+
+		[ReadOnly]
+		public uint m_FrameIndex;
+
+		[ReadOnly]
+		public RandomSeed m_RandomSeed;
+
+		[ReadOnly]
+		public ComponentTypeSet m_PathfindTypes;
+
+		[ReadOnly]
+		public NativeList<ArchetypeChunk> m_HumanChunks;
+
+		[ReadOnly]
+		public PersonalCarSelectData m_PersonalCarSelectData;
+
+		public EntityCommandBuffer.ParallelWriter m_CommandBuffer;
+
+		public NativeQueue<SetupQueueItem>.ParallelWriter m_PathfindQueue;
+
+		public EconomyParameterData m_EconomyParameterData;
+
+		[ReadOnly]
+		public TripPriorityParametersData m_TripPriorityParameters;
+
+		public Entity m_City;
+
+		public NativeQueue<SalesEvent>.ParallelWriter m_SalesQueue;
+
+		[ReadOnly]
+		public NativeArray<int> m_BuyerOutcomes;
+
+		[ReadOnly]
+		public NativeArray<int> m_FailedShoppingOrigins;
+
+		[ReadOnly]
+		public NativeArray<int> m_FailedShoppingResources;
+
+		private unsafe static void IncrementSlot(NativeArray<int> array, int index)
+		{
+			Interlocked.Increment(ref UnsafeUtility.ArrayElementAsRef<int>(NativeArrayUnsafeUtility.GetUnsafeBufferPointerWithoutChecks(array), index));
+		}
+
+		private void IncrementOutcome(BuyerOutcome outcome)
+		{
+			IncrementSlot(m_BuyerOutcomes, (int)outcome);
+		}
+
+		private FailedShoppingOrigin ClassifyShoppingOrigin(Entity buyerEntity)
+		{
+			Entity entity = Entity.Null;
+			if (m_HouseholdMembers.TryGetComponent(buyerEntity, out var componentData) && m_Properties.TryGetComponent(componentData.m_Household, out var componentData2))
+			{
+				entity = componentData2.m_Property;
+			}
+			if (entity == Entity.Null)
+			{
+				return FailedShoppingOrigin.NoHome;
+			}
+			if (!m_CurrentBuildings.TryGetComponent(buyerEntity, out var componentData3))
+			{
+				return FailedShoppingOrigin.NoCurrentBuilding;
+			}
+			Entity currentBuilding = componentData3.m_CurrentBuilding;
+			if (currentBuilding == entity)
+			{
+				return FailedShoppingOrigin.AtHome;
+			}
+			if (m_Workers.TryGetComponent(buyerEntity, out var componentData4))
+			{
+				Entity entity2 = (m_Properties.TryGetComponent(componentData4.m_Workplace, out var componentData5) ? componentData5.m_Property : componentData4.m_Workplace);
+				if (currentBuilding == entity2)
+				{
+					return FailedShoppingOrigin.AtWorkplace;
+				}
+			}
+			if (m_OutsideConnections.HasComponent(currentBuilding))
+			{
+				return FailedShoppingOrigin.AtOutsideConnection;
+			}
+			return FailedShoppingOrigin.AtOther;
+		}
+
+		private void RecordCitizenPathfindFailure(Entity buyerEntity, Resource resource)
+		{
+			IncrementSlot(m_FailedShoppingOrigins, (int)ClassifyShoppingOrigin(buyerEntity));
+			int index = ((resource != Resource.NoResource) ? (EconomyUtils.GetResourceIndex(resource) + 1) : 0);
+			IncrementSlot(m_FailedShoppingResources, index);
+		}
+
+		public void Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+		{
+			NativeArray<Entity> nativeArray = chunk.GetNativeArray(m_EntityType);
+			NativeArray<ResourceBuyer> nativeArray2 = chunk.GetNativeArray(ref m_BuyerType);
+			NativeArray<ResourceBought> nativeArray3 = chunk.GetNativeArray(ref m_BoughtType);
+			BufferAccessor<TripNeeded> bufferAccessor = chunk.GetBufferAccessor(ref m_TripType);
+			NativeArray<Citizen> nativeArray4 = chunk.GetNativeArray(ref m_CitizenType);
+			NativeArray<AttendingMeeting> nativeArray5 = chunk.GetNativeArray(ref m_AttendingMeetingType);
+			Unity.Mathematics.Random random = m_RandomSeed.GetRandom(unfilteredChunkIndex);
+			ProcessResourceBought(unfilteredChunkIndex, nativeArray3, nativeArray);
+			ProcessResourceBuyer(chunk, unfilteredChunkIndex, nativeArray2, nativeArray, bufferAccessor, nativeArray4, random, nativeArray5);
+		}
+
+		private void ProcessResourceBought(int unfilteredChunkIndex, NativeArray<ResourceBought> resourceBuyingWithTargets, NativeArray<Entity> entities)
+		{
+			for (int i = 0; i < resourceBuyingWithTargets.Length; i++)
+			{
+				Entity e = entities[i];
+				ResourceBought resourceBought = resourceBuyingWithTargets[i];
+				if (m_PrefabRefData.HasComponent(resourceBought.m_Payer) && m_PrefabRefData.HasComponent(resourceBought.m_Seller))
+				{
+					SalesEvent value = new SalesEvent
+					{
+						m_Amount = resourceBought.m_Amount,
+						m_Buyer = resourceBought.m_Payer,
+						m_Seller = resourceBought.m_Seller,
+						m_Resource = resourceBought.m_Resource,
+						m_Flags = SaleFlags.None,
+						m_Distance = resourceBought.m_Distance
+					};
+					m_SalesQueue.Enqueue(value);
+				}
+				m_CommandBuffer.RemoveComponent<ResourceBought>(unfilteredChunkIndex, e);
+			}
+		}
+
+		private void ProcessResourceBuyer(ArchetypeChunk chunk, int unfilteredChunkIndex, NativeArray<ResourceBuyer> resourceBuyingRequests, NativeArray<Entity> entities, BufferAccessor<TripNeeded> tripBuffers, NativeArray<Citizen> citizens, Unity.Mathematics.Random random, NativeArray<AttendingMeeting> meetings)
+		{
+			bool flag = citizens.Length > 0;
+			for (int i = 0; i < resourceBuyingRequests.Length; i++)
+			{
+				ResourceBuyer resourceBuyer = resourceBuyingRequests[i];
+				Entity entity = entities[i];
+				DynamicBuffer<TripNeeded> dynamicBuffer = tripBuffers[i];
+				bool flag2 = false;
+				Entity entity2 = m_ResourcePrefabs[resourceBuyer.m_ResourceNeeded];
+				if (m_ResourceDatas.HasComponent(entity2))
+				{
+					flag2 = EconomyUtils.GetWeight(resourceBuyer.m_ResourceNeeded, m_ResourcePrefabs, ref m_ResourceDatas) == 0f;
+				}
+				if (m_PathInformation.HasComponent(entity))
+				{
+					PathInformation pathInformation = m_PathInformation[entity];
+					if ((pathInformation.m_State & PathFlags.Pending) != 0)
+					{
+						continue;
+					}
+					Entity destination = pathInformation.m_Destination;
+					bool flag3 = m_OutsideConnections.HasComponent(destination);
+					if (m_Properties.HasComponent(destination) | flag3)
+					{
+						int num;
+						if (flag2 & flag3)
+						{
+							num = resourceBuyer.m_AmountNeeded;
+						}
+						else
+						{
+							DynamicBuffer<Game.Economy.Resources> resources = m_Resources[destination];
+							num = EconomyUtils.GetResources(resourceBuyer.m_ResourceNeeded, resources);
+							if (m_StorageCompanies.HasComponent(destination))
+							{
+								int allBuyingResourcesTrucks = VehicleUtils.GetAllBuyingResourcesTrucks(destination, resourceBuyer.m_ResourceNeeded, ref m_DeliveryTrucks, ref m_GuestVehicles, ref m_LayoutElements);
+								num -= allBuyingResourcesTrucks;
+							}
+							if (num <= 0 || (!flag3 && num < resourceBuyer.m_AmountNeeded / 2))
+							{
+								IncrementOutcome(flag ? BuyerOutcome.CitizenInsufficientStock : BuyerOutcome.CompanyInsufficientStock);
+								RemovePathfindState(unfilteredChunkIndex, entity);
+								continue;
+							}
+						}
+						resourceBuyer.m_AmountNeeded = math.min(resourceBuyer.m_AmountNeeded, num);
+						bool num2 = m_ServiceAvailables.HasComponent(destination);
+						bool flag4 = m_StorageCompanies.HasComponent(destination);
+						SaleFlags saleFlags = (num2 ? SaleFlags.CommercialSeller : SaleFlags.None);
+						if (flag2)
+						{
+							saleFlags |= SaleFlags.Virtual;
+						}
+						if (flag3)
+						{
+							saleFlags |= SaleFlags.ImportFromOC;
+						}
+						if (m_Households.HasComponent(resourceBuyer.m_Payer) && m_Resources.HasBuffer(resourceBuyer.m_Payer))
+						{
+							int num3 = math.max(0, EconomyUtils.GetResources(Resource.Money, m_Resources[resourceBuyer.m_Payer]) - HouseholdBehaviorSystem.kMinimumShoppingMoney);
+							float marketPrice = EconomyUtils.GetMarketPrice(resourceBuyer.m_ResourceNeeded, m_ResourcePrefabs, ref m_ResourceDatas);
+							float num4 = 1.4f;
+							int y = (((float)num3 > 0f) ? ((int)((float)num3 / (marketPrice * num4))) : 0);
+							resourceBuyer.m_AmountNeeded = math.min(resourceBuyer.m_AmountNeeded, y);
+						}
+						bool flag5 = resourceBuyer.m_AmountNeeded > 0;
+						if (flag5)
+						{
+							IncrementOutcome(flag ? BuyerOutcome.CitizenSuccess : BuyerOutcome.CompanySuccess);
+							SalesEvent value = new SalesEvent
+							{
+								m_Amount = resourceBuyer.m_AmountNeeded,
+								m_Buyer = resourceBuyer.m_Payer,
+								m_Seller = destination,
+								m_Resource = resourceBuyer.m_ResourceNeeded,
+								m_Flags = saleFlags,
+								m_Distance = pathInformation.m_Distance
+							};
+							m_SalesQueue.Enqueue(value);
+						}
+						else if (flag)
+						{
+							IncrementOutcome(BuyerOutcome.CitizenCantAfford);
+						}
+						bool flag6 = m_OnlineShoppings.HasComponent(entity);
+						RemovePathfindState(unfilteredChunkIndex, entity);
+						m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
+						if (ShoppingChannelPolicy.RequiresCitizenJourney(flag2, flag6, flag5))
+						{
+							m_CommandBuffer.AddBuffer<CurrentTrading>(unfilteredChunkIndex, entity).Add(new CurrentTrading
+							{
+								m_TradingResource = resourceBuyer.m_ResourceNeeded,
+								m_TradingResourceAmount = resourceBuyer.m_AmountNeeded,
+								m_OutsideConnectionType = (m_OutsideConnections.HasComponent(destination) ? BuildingUtils.GetOutsideConnectionType(destination, ref m_PrefabRefData, ref m_OutsideConnectionDatas) : OutsideConnectionTransferType.None),
+								m_TradingStartFrameIndex = m_FrameIndex
+							});
+							dynamicBuffer.Add(new TripNeeded
+							{
+								m_TargetAgent = destination,
+								m_Purpose = ((!flag4) ? Purpose.Shopping : Purpose.CompanyShopping),
+								m_Data = resourceBuyer.m_AmountNeeded,
+								m_Resource = resourceBuyer.m_ResourceNeeded,
+								m_Priority = 128
+							});
+							if (!m_Targets.HasComponent(entities[i]))
+							{
+								m_CommandBuffer.AddComponent(unfilteredChunkIndex, entity, new Target
+								{
+									m_Target = destination
+								});
+							}
+						}
+						continue;
+					}
+					bool flag7 = pathInformation.m_TotalCost < 0f;
+					if (flag)
+					{
+						if (flag7)
+						{
+							IncrementOutcome(BuyerOutcome.CitizenPathfindFailed);
+							RecordCitizenPathfindFailure(entity, resourceBuyer.m_ResourceNeeded);
+						}
+						else
+						{
+							IncrementOutcome(BuyerOutcome.CitizenStaleDestination);
+						}
+					}
+					else
+					{
+						IncrementOutcome(flag7 ? BuyerOutcome.CompanyPathfindFailed : BuyerOutcome.CompanyStaleDestination);
+					}
+					m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
+					RemovePathfindState(unfilteredChunkIndex, entity);
+					if (meetings.IsCreated)
+					{
+						AttendingMeeting attendingMeeting = meetings[i];
+						Entity prefab = m_PrefabRefData[attendingMeeting.m_Meeting].m_Prefab;
+						CoordinatedMeeting value2 = m_CoordinatedMeetings[attendingMeeting.m_Meeting];
+						if (m_HaveCoordinatedMeetingDatas[prefab][value2.m_Phase].m_TravelPurpose.m_Purpose == Purpose.Shopping)
+						{
+							value2.m_Status = MeetingStatus.Done;
+							m_CoordinatedMeetings[attendingMeeting.m_Meeting] = value2;
+						}
+					}
+					continue;
+				}
+				if ((!m_HouseholdMembers.HasComponent(entity) || (!m_TouristHouseholds.HasComponent(m_HouseholdMembers[entity].m_Household) && !m_CommuterHouseholds.HasComponent(m_HouseholdMembers[entity].m_Household))) && m_CurrentBuildings.HasComponent(entity) && m_OutsideConnections.HasComponent(m_CurrentBuildings[entity].m_CurrentBuilding) && !meetings.IsCreated)
+				{
+					SaleFlags flags = SaleFlags.ImportFromOC;
+					SalesEvent value3 = new SalesEvent
+					{
+						m_Amount = resourceBuyer.m_AmountNeeded,
+						m_Buyer = resourceBuyer.m_Payer,
+						m_Seller = m_CurrentBuildings[entity].m_CurrentBuilding,
+						m_Resource = resourceBuyer.m_ResourceNeeded,
+						m_Flags = flags,
+						m_Distance = 0f
+					};
+					IncrementOutcome(BuyerOutcome.CitizenAtOutsideConnection);
+					m_SalesQueue.Enqueue(value3);
+					m_CommandBuffer.RemoveComponent<ResourceBuyer>(unfilteredChunkIndex, entity);
+					continue;
+				}
+				Citizen citizen = default(Citizen);
+				if (citizens.Length > 0)
+				{
+					citizen = citizens[i];
+					Entity household = m_HouseholdMembers[entity].m_Household;
+					Household householdData = m_Households[household];
+					DynamicBuffer<HouseholdCitizen> dynamicBuffer2 = m_HouseholdCitizens[household];
+					bool flag8 = !flag2 && IsOnlineShopping(ref random);
+					if (flag8)
+					{
+						m_CommandBuffer.AddComponent<OnlineShopping>(unfilteredChunkIndex, entity);
+					}
+					else if (m_OnlineShoppings.HasComponent(entity))
+					{
+						m_CommandBuffer.RemoveComponent<OnlineShopping>(unfilteredChunkIndex, entity);
+					}
+					FindShopForCitizen(ref random, chunk, unfilteredChunkIndex, entity, resourceBuyer.m_ResourceNeeded, resourceBuyer.m_AmountNeeded, resourceBuyer.m_Flags, citizen, householdData, dynamicBuffer2.Length, flag2, flag8);
+				}
+				else
+				{
+					FindShopForCompany(chunk, unfilteredChunkIndex, entity, resourceBuyer.m_ResourceNeeded, resourceBuyer.m_AmountNeeded, resourceBuyer.m_Flags, flag2);
+				}
+			}
+		}
+
+		private bool IsOnlineShopping(ref Unity.Mathematics.Random random)
+		{
+			return ShoppingChannelPolicy.ChooseOnline(random.NextFloat(), m_EconomyParameterData.m_TrafficReduction,
+                m_Populations[m_City].m_Population, m_EconomyParameterData.m_InPersonShoppingScale,
+                m_EconomyParameterData.m_InPersonShoppingOffset);
+		}
+
+		private void RemovePathfindState(int index, Entity entity)
+		{
+			m_CommandBuffer.RemoveComponent(index, entity, in m_PathfindTypes);
+			if (m_OnlineShoppings.HasComponent(entity))
+			{
+				m_CommandBuffer.RemoveComponent<OnlineShopping>(index, entity);
+			}
+		}
+
+		private void FindShopForCitizen(ref Unity.Mathematics.Random random, ArchetypeChunk chunk, int index, Entity buyer, Resource resource, int amount, SetupTargetFlags flags, Citizen citizenData, Household householdData, int householdCitizenCount, bool virtualGood, bool onlineShopping)
+		{
+			IncrementOutcome(BuyerOutcome.CitizenSearchStarted);
+			if (virtualGood)
+			{
+				flags |= SetupTargetFlags.Import;
+			}
+			m_CommandBuffer.AddComponent(index, buyer, in m_PathfindTypes);
+			m_CommandBuffer.SetComponent(index, buyer, new PathInformation
+			{
+				m_State = PathFlags.Pending
+			});
+			Entity entity = ObjectEmergeSystem.SelectResidentPrefab(citizenData, m_HumanChunks, m_EntityType, ref m_CreatureDataType, ref m_ResidentDataType, out var creatureData, out var _);
+			HumanData humanData = default(HumanData);
+			if (entity != Entity.Null)
+			{
+				humanData = m_PrefabHumanData[entity];
+			}
+			PathfindParameters parameters = new PathfindParameters
+			{
+				m_MaxSpeed = 277.77777f,
+				m_WalkSpeed = humanData.m_WalkSpeed,
+				m_Weights = CitizenUtils.GetPathfindWeights(citizenData, householdData, householdCitizenCount),
+				m_Methods = (PathMethod.Pedestrian | PathMethod.Taxi | RouteUtils.GetPublicTransportMethods(m_TimeOfDay)),
+				m_TaxiIgnoredRules = VehicleUtils.GetIgnoredPathfindRulesTaxiDefaults(),
+				m_MaxCost = m_TripPriorityParameters.GetMaxCost(m_TripPriorityParameters.m_PriorityShopping)
+			};
+			SetupQueueTarget origin = new SetupQueueTarget
+			{
+				m_Type = SetupTargetType.CurrentLocation,
+				m_Methods = PathMethod.Pedestrian,
+				m_RandomCost = 30f
+			};
+			SetupQueueTarget destination = new SetupQueueTarget
+			{
+				m_Type = SetupTargetType.ResourceSeller,
+				m_Methods = PathMethod.Pedestrian,
+				m_Resource = resource,
+				m_Value = amount,
+				m_Flags = flags,
+				m_RandomCost = 30f,
+				m_ActivityMask = creatureData.m_SupportedActivities
+			};
+			if (virtualGood | onlineShopping)
+			{
+				parameters.m_PathfindFlags |= PathfindFlags.SkipPathfind;
+			}
+			if (onlineShopping)
+			{
+				float num = EconomyUtils.GetServicePriceMultiplier(0f, 1) - EconomyUtils.GetServicePriceMultiplier(1f, 1);
+				float num2 = EconomyUtils.GetMarketPrice(resource, m_ResourcePrefabs, ref m_ResourceDatas) * (float)amount;
+				destination.m_RandomCost = m_EconomyParameterData.m_OnlineShoppingAvailabilitySpread * num * num2 * parameters.m_Weights.money;
+			}
+			Entity entity2 = Entity.Null;
+			if (m_HouseholdMembers.TryGetComponent(buyer, out var componentData) && m_Properties.TryGetComponent(componentData.m_Household, out var componentData2))
+			{
+				entity2 = componentData2.m_Property;
+				parameters.m_Authorization1 = componentData2.m_Property;
+			}
+			if (m_Workers.HasComponent(buyer))
+			{
+				Worker worker = m_Workers[buyer];
+				if (m_Properties.HasComponent(worker.m_Workplace))
+				{
+					parameters.m_Authorization2 = m_Properties[worker.m_Workplace].m_Property;
+				}
+				else
+				{
+					parameters.m_Authorization2 = worker.m_Workplace;
+				}
+			}
+			float value = 20f;
+			if (m_CurrentDistrictData.TryGetComponent(entity2, out var componentData3))
+			{
+				CurrentOverlayDistrict currentOverlayDistrict = (m_CurrentOverlayDistrictData.HasComponent(entity2) ? m_CurrentOverlayDistrictData[entity2] : default(CurrentOverlayDistrict));
+				AreaUtils.ApplyModifier(ref value, componentData3, currentOverlayDistrict, m_DistrictModifiers, DistrictModifierType.BikeProbability);
+			}
+			bool flag = random.NextFloat(100f) < value;
+			if (m_CarKeepers.IsComponentEnabled(buyer))
+			{
+				Entity car = m_CarKeepers[buyer].m_Car;
+				if (m_ParkedCarData.HasComponent(car))
+				{
+					PrefabRef prefabRef = m_PrefabRefData[car];
+					ParkedCar parkedCar = m_ParkedCarData[car];
+					CarData carData = m_PrefabCarData[prefabRef.m_Prefab];
+					parameters.m_MaxSpeed.x = carData.m_MaxSpeed;
+					parameters.m_ParkingTarget = parkedCar.m_Lane;
+					parameters.m_ParkingDelta = parkedCar.m_CurvePosition;
+					parameters.m_ParkingSize = VehicleUtils.GetParkingSize(car, ref m_PrefabRefData, ref m_ObjectGeometryData);
+					parameters.m_Methods |= VehicleUtils.GetPathMethods(carData) | PathMethod.Parking;
+					parameters.m_VehicleTypes = CarTypes.PersonalCar;
+					parameters.m_IgnoredRules = VehicleUtils.GetIgnoredPathfindRules(carData);
+					if (m_PersonalCarData.TryGetComponent(car, out var componentData4) && (componentData4.m_State & PersonalCarFlags.HomeTarget) == 0)
+					{
+						parameters.m_PathfindFlags |= PathfindFlags.ParkingReset;
+					}
+				}
+			}
+			else if (m_BicycleOwners.IsComponentEnabled(buyer) & flag)
+			{
+				Entity bicycle = m_BicycleOwners[buyer].m_Bicycle;
+				if (!m_PrefabRefData.TryGetComponent(bicycle, out var componentData5) && m_CurrentBuildings.TryGetComponent(buyer, out var componentData6) && componentData6.m_CurrentBuilding == entity2)
+				{
+					Unity.Mathematics.Random random2 = citizenData.GetPseudoRandom(CitizenPseudoRandom.BicycleModel);
+					componentData5.m_Prefab = m_PersonalCarSelectData.SelectVehiclePrefab(ref random2, 1, 0, avoidTrailers: true, noSlowVehicles: false, bicycle: true, out var _);
+				}
+				if (m_PrefabCarData.TryGetComponent(componentData5.m_Prefab, out var componentData7) && m_ObjectGeometryData.TryGetComponent(componentData5.m_Prefab, out var componentData8))
+				{
+					parameters.m_MaxSpeed.x = componentData7.m_MaxSpeed;
+					parameters.m_ParkingSize = VehicleUtils.GetParkingSize(componentData8, out var _);
+					parameters.m_Methods |= PathMethod.Bicycle | PathMethod.BicycleParking;
+					parameters.m_IgnoredRules = VehicleUtils.GetIgnoredPathfindRulesBicycleDefaults();
+					if (m_ParkedCarData.TryGetComponent(bicycle, out var componentData9))
+					{
+						parameters.m_ParkingTarget = componentData9.m_Lane;
+						parameters.m_ParkingDelta = componentData9.m_CurvePosition;
+						if (m_PersonalCarData.TryGetComponent(bicycle, out var componentData10) && (componentData10.m_State & PersonalCarFlags.HomeTarget) == 0)
+						{
+							parameters.m_PathfindFlags |= PathfindFlags.ParkingReset;
+						}
+					}
+					else
+					{
+						origin.m_Methods |= PathMethod.Bicycle;
+						origin.m_RoadTypes |= RoadTypes.Bicycle;
+					}
+				}
+			}
+			SetupQueueItem value2 = new SetupQueueItem(buyer, parameters, origin, destination);
+			m_PathfindQueue.Enqueue(value2);
+		}
+
+		private void FindShopForCompany(ArchetypeChunk chunk, int index, Entity buyer, Resource resource, int amount, SetupTargetFlags flags, bool virtualGood)
+		{
+			IncrementOutcome(BuyerOutcome.CompanySearchStarted);
+			m_CommandBuffer.AddComponent(index, buyer, in m_PathfindTypes);
+			m_CommandBuffer.SetComponent(index, buyer, new PathInformation
+			{
+				m_State = PathFlags.Pending
+			});
+			float transportCost = EconomyUtils.GetTransportCost(1f, amount, m_ResourceDatas[m_ResourcePrefabs[resource]].m_Weight, StorageTransferFlags.Car);
+			PathfindParameters parameters = new PathfindParameters
+			{
+				m_MaxSpeed = 111.111115f,
+				m_WalkSpeed = 5.555556f,
+				m_Weights = new PathfindWeights(0.01f, 0.01f, transportCost, 0.01f),
+				m_Methods = (PathMethod.Road | PathMethod.CargoLoading),
+				m_VehicleTypes = CarTypes.DeliveryTruck,
+				m_IgnoredRules = (RuleFlags.ForbidSlowTraffic | RuleFlags.AvoidBicycles)
+			};
+			SetupQueueTarget origin = new SetupQueueTarget
+			{
+				m_Type = SetupTargetType.CurrentLocation,
+				m_Methods = (PathMethod.Road | PathMethod.CargoLoading),
+				m_RoadTypes = RoadTypes.Car
+			};
+			SetupQueueTarget destination = new SetupQueueTarget
+			{
+				m_Type = SetupTargetType.ResourceSeller,
+				m_Methods = (PathMethod.Road | PathMethod.CargoLoading),
+				m_RoadTypes = RoadTypes.Car,
+				m_Resource = resource,
+				m_Value = amount,
+				m_Flags = flags
+			};
+			if (virtualGood)
+			{
+				parameters.m_PathfindFlags |= PathfindFlags.SkipPathfind;
+			}
+			SetupQueueItem value = new SetupQueueItem(buyer, parameters, origin, destination);
+			m_PathfindQueue.Enqueue(value);
+		}
+
+		void IJobChunk.Execute(in ArchetypeChunk chunk, int unfilteredChunkIndex, bool useEnabledMask, in v128 chunkEnabledMask)
+		{
+			Execute(in chunk, unfilteredChunkIndex, useEnabledMask, in chunkEnabledMask);
+		}
+	}
+
+	private struct TypeHandle
+	{
+		[ReadOnly]
+		public EntityTypeHandle __Unity_Entities_Entity_TypeHandle;
+
+		[ReadOnly]
+		public ComponentTypeHandle<ResourceBuyer> __Game_Companies_ResourceBuyer_RO_ComponentTypeHandle;
+
+		[ReadOnly]
+		public ComponentTypeHandle<ResourceBought> __Game_Citizens_ResourceBought_RO_ComponentTypeHandle;
+
+		public BufferTypeHandle<TripNeeded> __Game_Citizens_TripNeeded_RW_BufferTypeHandle;
+
+		[ReadOnly]
+		public ComponentTypeHandle<Citizen> __Game_Citizens_Citizen_RO_ComponentTypeHandle;
+
+		[ReadOnly]
+		public ComponentTypeHandle<CreatureData> __Game_Prefabs_CreatureData_RO_ComponentTypeHandle;
+
+		[ReadOnly]
+		public ComponentTypeHandle<ResidentData> __Game_Prefabs_ResidentData_RO_ComponentTypeHandle;
+
+		[ReadOnly]
+		public ComponentTypeHandle<AttendingMeeting> __Game_Citizens_AttendingMeeting_RO_ComponentTypeHandle;
+
+		[ReadOnly]
+		public ComponentLookup<ServiceAvailable> __Game_Companies_ServiceAvailable_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<PathInformation> __Game_Pathfind_PathInformation_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<PropertyRenter> __Game_Buildings_PropertyRenter_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<CarKeeper> __Game_Citizens_CarKeeper_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<BicycleOwner> __Game_Citizens_BicycleOwner_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<ParkedCar> __Game_Vehicles_ParkedCar_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Vehicles.PersonalCar> __Game_Vehicles_PersonalCar_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Target> __Game_Common_Target_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<OnlineShopping> __Game_Companies_OnlineShopping_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<CurrentBuilding> __Game_Citizens_CurrentBuilding_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Objects.OutsideConnection> __Game_Objects_OutsideConnection_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<HouseholdMember> __Game_Citizens_HouseholdMember_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Household> __Game_Citizens_Household_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<TouristHousehold> __Game_Citizens_TouristHousehold_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<CommuterHousehold> __Game_Citizens_CommuterHousehold_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Worker> __Game_Citizens_Worker_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Vehicles.DeliveryTruck> __Game_Vehicles_DeliveryTruck_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Companies.StorageCompany> __Game_Companies_StorageCompany_RO_ComponentLookup;
+
+		[ReadOnly]
+		public BufferLookup<Game.Economy.Resources> __Game_Economy_Resources_RO_BufferLookup;
+
+		[ReadOnly]
+		public BufferLookup<HouseholdCitizen> __Game_Citizens_HouseholdCitizen_RO_BufferLookup;
+
+		[ReadOnly]
+		public BufferLookup<OwnedVehicle> __Game_Vehicles_OwnedVehicle_RO_BufferLookup;
+
+		[ReadOnly]
+		public BufferLookup<GuestVehicle> __Game_Vehicles_GuestVehicle_RO_BufferLookup;
+
+		[ReadOnly]
+		public BufferLookup<LayoutElement> __Game_Vehicles_LayoutElement_RO_BufferLookup;
+
+		[ReadOnly]
+		public ComponentLookup<ResourceData> __Game_Prefabs_ResourceData_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<PrefabRef> __Game_Prefabs_PrefabRef_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<CarData> __Game_Prefabs_CarData_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<ObjectGeometryData> __Game_Prefabs_ObjectGeometryData_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<HumanData> __Game_Prefabs_HumanData_RO_ComponentLookup;
+
+		public ComponentLookup<CoordinatedMeeting> __Game_Citizens_CoordinatedMeeting_RW_ComponentLookup;
+
+		[ReadOnly]
+		public BufferLookup<HaveCoordinatedMeetingData> __Game_Prefabs_HaveCoordinatedMeetingData_RO_BufferLookup;
+
+		[ReadOnly]
+		public ComponentLookup<OutsideConnectionData> __Game_Prefabs_OutsideConnectionData_RO_ComponentLookup;
+
+		public ComponentLookup<Population> __Game_City_Population_RW_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<CurrentDistrict> __Game_Areas_CurrentDistrict_RO_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<CurrentOverlayDistrict> __Game_Areas_CurrentOverlayDistrict_RO_ComponentLookup;
+
+		[ReadOnly]
+		public BufferLookup<DistrictModifier> __Game_Areas_DistrictModifier_RO_BufferLookup;
+
+		public BufferLookup<Game.Economy.Resources> __Game_Economy_Resources_RW_BufferLookup;
+
+		public ComponentLookup<ServiceAvailable> __Game_Companies_ServiceAvailable_RW_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Game.Objects.Transform> __Game_Objects_Transform_RO_ComponentLookup;
+
+		[ReadOnly]
+		public BufferLookup<HouseholdAnimal> __Game_Citizens_HouseholdAnimal_RO_BufferLookup;
+
+		[ReadOnly]
+		public ComponentLookup<ServiceCompanyData> __Game_Companies_ServiceCompanyData_RO_ComponentLookup;
+
+		public ComponentLookup<Household> __Game_Citizens_Household_RW_ComponentLookup;
+
+		public ComponentLookup<BuyingCompany> __Game_Companies_BuyingCompany_RW_ComponentLookup;
+
+		public BufferLookup<TradeCost> __Game_Companies_TradeCost_RW_BufferLookup;
+
+		public ComponentLookup<CompanyStatisticData> __Game_Companies_CompanyStatisticData_RW_ComponentLookup;
+
+		[ReadOnly]
+		public ComponentLookup<Population> __Game_City_Population_RO_ComponentLookup;
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void __AssignHandles(ref SystemState state)
+		{
+			__Unity_Entities_Entity_TypeHandle = state.GetEntityTypeHandle();
+			__Game_Companies_ResourceBuyer_RO_ComponentTypeHandle = state.GetComponentTypeHandle<ResourceBuyer>(isReadOnly: true);
+			__Game_Citizens_ResourceBought_RO_ComponentTypeHandle = state.GetComponentTypeHandle<ResourceBought>(isReadOnly: true);
+			__Game_Citizens_TripNeeded_RW_BufferTypeHandle = state.GetBufferTypeHandle<TripNeeded>();
+			__Game_Citizens_Citizen_RO_ComponentTypeHandle = state.GetComponentTypeHandle<Citizen>(isReadOnly: true);
+			__Game_Prefabs_CreatureData_RO_ComponentTypeHandle = state.GetComponentTypeHandle<CreatureData>(isReadOnly: true);
+			__Game_Prefabs_ResidentData_RO_ComponentTypeHandle = state.GetComponentTypeHandle<ResidentData>(isReadOnly: true);
+			__Game_Citizens_AttendingMeeting_RO_ComponentTypeHandle = state.GetComponentTypeHandle<AttendingMeeting>(isReadOnly: true);
+			__Game_Companies_ServiceAvailable_RO_ComponentLookup = state.GetComponentLookup<ServiceAvailable>(isReadOnly: true);
+			__Game_Pathfind_PathInformation_RO_ComponentLookup = state.GetComponentLookup<PathInformation>(isReadOnly: true);
+			__Game_Buildings_PropertyRenter_RO_ComponentLookup = state.GetComponentLookup<PropertyRenter>(isReadOnly: true);
+			__Game_Citizens_CarKeeper_RO_ComponentLookup = state.GetComponentLookup<CarKeeper>(isReadOnly: true);
+			__Game_Citizens_BicycleOwner_RO_ComponentLookup = state.GetComponentLookup<BicycleOwner>(isReadOnly: true);
+			__Game_Vehicles_ParkedCar_RO_ComponentLookup = state.GetComponentLookup<ParkedCar>(isReadOnly: true);
+			__Game_Vehicles_PersonalCar_RO_ComponentLookup = state.GetComponentLookup<Game.Vehicles.PersonalCar>(isReadOnly: true);
+			__Game_Common_Target_RO_ComponentLookup = state.GetComponentLookup<Target>(isReadOnly: true);
+			__Game_Companies_OnlineShopping_RO_ComponentLookup = state.GetComponentLookup<OnlineShopping>(isReadOnly: true);
+			__Game_Citizens_CurrentBuilding_RO_ComponentLookup = state.GetComponentLookup<CurrentBuilding>(isReadOnly: true);
+			__Game_Objects_OutsideConnection_RO_ComponentLookup = state.GetComponentLookup<Game.Objects.OutsideConnection>(isReadOnly: true);
+			__Game_Citizens_HouseholdMember_RO_ComponentLookup = state.GetComponentLookup<HouseholdMember>(isReadOnly: true);
+			__Game_Citizens_Household_RO_ComponentLookup = state.GetComponentLookup<Household>(isReadOnly: true);
+			__Game_Citizens_TouristHousehold_RO_ComponentLookup = state.GetComponentLookup<TouristHousehold>(isReadOnly: true);
+			__Game_Citizens_CommuterHousehold_RO_ComponentLookup = state.GetComponentLookup<CommuterHousehold>(isReadOnly: true);
+			__Game_Citizens_Worker_RO_ComponentLookup = state.GetComponentLookup<Worker>(isReadOnly: true);
+			__Game_Vehicles_DeliveryTruck_RO_ComponentLookup = state.GetComponentLookup<Game.Vehicles.DeliveryTruck>(isReadOnly: true);
+			__Game_Companies_StorageCompany_RO_ComponentLookup = state.GetComponentLookup<Game.Companies.StorageCompany>(isReadOnly: true);
+			__Game_Economy_Resources_RO_BufferLookup = state.GetBufferLookup<Game.Economy.Resources>(isReadOnly: true);
+			__Game_Citizens_HouseholdCitizen_RO_BufferLookup = state.GetBufferLookup<HouseholdCitizen>(isReadOnly: true);
+			__Game_Vehicles_OwnedVehicle_RO_BufferLookup = state.GetBufferLookup<OwnedVehicle>(isReadOnly: true);
+			__Game_Vehicles_GuestVehicle_RO_BufferLookup = state.GetBufferLookup<GuestVehicle>(isReadOnly: true);
+			__Game_Vehicles_LayoutElement_RO_BufferLookup = state.GetBufferLookup<LayoutElement>(isReadOnly: true);
+			__Game_Prefabs_ResourceData_RO_ComponentLookup = state.GetComponentLookup<ResourceData>(isReadOnly: true);
+			__Game_Prefabs_PrefabRef_RO_ComponentLookup = state.GetComponentLookup<PrefabRef>(isReadOnly: true);
+			__Game_Prefabs_CarData_RO_ComponentLookup = state.GetComponentLookup<CarData>(isReadOnly: true);
+			__Game_Prefabs_ObjectGeometryData_RO_ComponentLookup = state.GetComponentLookup<ObjectGeometryData>(isReadOnly: true);
+			__Game_Prefabs_HumanData_RO_ComponentLookup = state.GetComponentLookup<HumanData>(isReadOnly: true);
+			__Game_Citizens_CoordinatedMeeting_RW_ComponentLookup = state.GetComponentLookup<CoordinatedMeeting>();
+			__Game_Prefabs_HaveCoordinatedMeetingData_RO_BufferLookup = state.GetBufferLookup<HaveCoordinatedMeetingData>(isReadOnly: true);
+			__Game_Prefabs_OutsideConnectionData_RO_ComponentLookup = state.GetComponentLookup<OutsideConnectionData>(isReadOnly: true);
+			__Game_City_Population_RW_ComponentLookup = state.GetComponentLookup<Population>();
+			__Game_Areas_CurrentDistrict_RO_ComponentLookup = state.GetComponentLookup<CurrentDistrict>(isReadOnly: true);
+			__Game_Areas_CurrentOverlayDistrict_RO_ComponentLookup = state.GetComponentLookup<CurrentOverlayDistrict>(isReadOnly: true);
+			__Game_Areas_DistrictModifier_RO_BufferLookup = state.GetBufferLookup<DistrictModifier>(isReadOnly: true);
+			__Game_Economy_Resources_RW_BufferLookup = state.GetBufferLookup<Game.Economy.Resources>();
+			__Game_Companies_ServiceAvailable_RW_ComponentLookup = state.GetComponentLookup<ServiceAvailable>();
+			__Game_Objects_Transform_RO_ComponentLookup = state.GetComponentLookup<Game.Objects.Transform>(isReadOnly: true);
+			__Game_Citizens_HouseholdAnimal_RO_BufferLookup = state.GetBufferLookup<HouseholdAnimal>(isReadOnly: true);
+			__Game_Companies_ServiceCompanyData_RO_ComponentLookup = state.GetComponentLookup<ServiceCompanyData>(isReadOnly: true);
+			__Game_Citizens_Household_RW_ComponentLookup = state.GetComponentLookup<Household>();
+			__Game_Companies_BuyingCompany_RW_ComponentLookup = state.GetComponentLookup<BuyingCompany>();
+			__Game_Companies_TradeCost_RW_BufferLookup = state.GetBufferLookup<TradeCost>();
+			__Game_Companies_CompanyStatisticData_RW_ComponentLookup = state.GetComponentLookup<CompanyStatisticData>();
+			__Game_City_Population_RO_ComponentLookup = state.GetComponentLookup<Population>(isReadOnly: true);
+		}
+	}
+
+	private const int UPDATE_INTERVAL = 16;
+
+	private EntityQuery m_BuyerQuery;
+
+	private EntityQuery m_CarPrefabQuery;
+
+	private EntityQuery m_EconomyParameterQuery;
+
+	private EntityQuery m_ResidentPrefabQuery;
+
+	private EntityQuery m_PopulationQuery;
+
+	private EntityQuery m_TripPriorityParametersQuery;
+
+	private ComponentTypeSet m_PathfindTypes;
+
+	private EndFrameBarrier m_EndFrameBarrier;
+
+	private PathfindSetupSystem m_PathfindSetupSystem;
+
+	private ResourceSystem m_ResourceSystem;
+
+	private SimulationSystem m_SimulationSystem;
+
+	private TaxSystem m_TaxSystem;
+
+	private TimeSystem m_TimeSystem;
+
+	private CityConfigurationSystem m_CityConfigurationSystem;
+
+	private PersonalCarSelectData m_PersonalCarSelectData;
+
+	private CitySystem m_CitySystem;
+
+	private CityProductionStatisticSystem m_CityProductionStatisticSystem;
+
+	[EnumArray(typeof(BuyerOutcome))]
+	[DebugWatchValue]
+	private NativeArray<int> m_BuyerOutcomes;
+
+	[EnumArray(typeof(FailedShoppingOrigin))]
+	[DebugWatchValue]
+	private NativeArray<int> m_FailedShoppingOrigins;
+
+	[EnumArray(typeof(ResourceInEditor))]
+	[DebugWatchValue]
+	private NativeArray<int> m_FailedShoppingResources;
+
+	[DebugWatchDeps]
+	private JobHandle m_WriteDeps;
+
+	private NativeQueue<SalesEvent> m_SalesQueue;
+
+	private TypeHandle __TypeHandle;
+
+	public override int GetUpdateInterval(SystemUpdatePhase phase)
+	{
+		return 16;
+	}
+
+	[Preserve]
+	protected override void OnCreate()
+	{
+		base.OnCreate();
+		m_EndFrameBarrier = base.World.GetOrCreateSystemManaged<EndFrameBarrier>();
+		m_PathfindSetupSystem = base.World.GetOrCreateSystemManaged<PathfindSetupSystem>();
+		m_ResourceSystem = base.World.GetOrCreateSystemManaged<ResourceSystem>();
+		m_TaxSystem = base.World.GetOrCreateSystemManaged<TaxSystem>();
+		m_TimeSystem = base.World.GetOrCreateSystemManaged<TimeSystem>();
+		m_CityConfigurationSystem = base.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
+		m_PersonalCarSelectData = new PersonalCarSelectData(this);
+		m_CitySystem = base.World.GetOrCreateSystemManaged<CitySystem>();
+		m_CityProductionStatisticSystem = base.World.GetOrCreateSystemManaged<CityProductionStatisticSystem>();
+		m_SimulationSystem = base.World.GetOrCreateSystemManaged<SimulationSystem>();
+		m_SalesQueue = new NativeQueue<SalesEvent>(Allocator.Persistent);
+		m_BuyerOutcomes = new NativeArray<int>(12, Allocator.Persistent);
+		m_FailedShoppingOrigins = new NativeArray<int>(6, Allocator.Persistent);
+		m_FailedShoppingResources = new NativeArray<int>(42, Allocator.Persistent);
+		m_BuyerQuery = GetEntityQuery(new EntityQueryDesc
+		{
+			All = new ComponentType[2]
+			{
+				ComponentType.ReadWrite<ResourceBuyer>(),
+				ComponentType.ReadWrite<TripNeeded>()
+			},
+			None = new ComponentType[3]
+			{
+				ComponentType.ReadOnly<TravelPurpose>(),
+				ComponentType.ReadOnly<Deleted>(),
+				ComponentType.ReadOnly<Temp>()
+			}
+		}, new EntityQueryDesc
+		{
+			All = new ComponentType[1] { ComponentType.ReadOnly<ResourceBought>() },
+			None = new ComponentType[2]
+			{
+				ComponentType.ReadOnly<Deleted>(),
+				ComponentType.ReadOnly<Temp>()
+			}
+		});
+		m_CarPrefabQuery = GetEntityQuery(PersonalCarSelectData.GetEntityQueryDesc());
+		m_EconomyParameterQuery = GetEntityQuery(ComponentType.ReadOnly<EconomyParameterData>());
+		m_PopulationQuery = GetEntityQuery(ComponentType.ReadOnly<Population>());
+		m_ResidentPrefabQuery = GetEntityQuery(ComponentType.ReadOnly<ObjectData>(), ComponentType.ReadOnly<HumanData>(), ComponentType.ReadOnly<ResidentData>(), ComponentType.ReadOnly<PrefabData>());
+		m_PathfindTypes = new ComponentTypeSet(ComponentType.ReadWrite<PathInformation>(), ComponentType.ReadWrite<PathElement>());
+		m_TripPriorityParametersQuery = GetEntityQuery(ComponentType.ReadOnly<TripPriorityParametersData>());
+		RequireForUpdate(m_BuyerQuery);
+		RequireForUpdate(m_EconomyParameterQuery);
+		RequireForUpdate(m_PopulationQuery);
+		RequireForUpdate(m_TripPriorityParametersQuery);
+	}
+
+	[Preserve]
+	protected override void OnDestroy()
+	{
+		m_SalesQueue.Dispose();
+		m_BuyerOutcomes.Dispose();
+		m_FailedShoppingOrigins.Dispose();
+		m_FailedShoppingResources.Dispose();
+		base.OnDestroy();
+	}
+
+	[Preserve]
+	protected override void OnStopRunning()
+	{
+		base.OnStopRunning();
+	}
+
+	[Preserve]
+	protected override void OnUpdate()
+	{
+        // Preserve the existing RPF loading guard; route preferences still come
+        // from the shared human/car data and path specification patches.
+        if (SimulationGuard.IsGameLoading()) return;
+		if (m_BuyerQuery.CalculateEntityCount() > 0)
+		{
+			m_PersonalCarSelectData.PreUpdate(this, m_CityConfigurationSystem, m_CarPrefabQuery, Allocator.TempJob, out var jobHandle);
+			HandleBuyersJob jobData = new HandleBuyersJob
+			{
+				m_EntityType = InternalCompilerInterface.GetEntityTypeHandle(ref __TypeHandle.__Unity_Entities_Entity_TypeHandle, ref base.CheckedStateRef),
+				m_BuyerType = InternalCompilerInterface.GetComponentTypeHandle(ref __TypeHandle.__Game_Companies_ResourceBuyer_RO_ComponentTypeHandle, ref base.CheckedStateRef),
+				m_BoughtType = InternalCompilerInterface.GetComponentTypeHandle(ref __TypeHandle.__Game_Citizens_ResourceBought_RO_ComponentTypeHandle, ref base.CheckedStateRef),
+				m_TripType = InternalCompilerInterface.GetBufferTypeHandle(ref __TypeHandle.__Game_Citizens_TripNeeded_RW_BufferTypeHandle, ref base.CheckedStateRef),
+				m_CitizenType = InternalCompilerInterface.GetComponentTypeHandle(ref __TypeHandle.__Game_Citizens_Citizen_RO_ComponentTypeHandle, ref base.CheckedStateRef),
+				m_CreatureDataType = InternalCompilerInterface.GetComponentTypeHandle(ref __TypeHandle.__Game_Prefabs_CreatureData_RO_ComponentTypeHandle, ref base.CheckedStateRef),
+				m_ResidentDataType = InternalCompilerInterface.GetComponentTypeHandle(ref __TypeHandle.__Game_Prefabs_ResidentData_RO_ComponentTypeHandle, ref base.CheckedStateRef),
+				m_AttendingMeetingType = InternalCompilerInterface.GetComponentTypeHandle(ref __TypeHandle.__Game_Citizens_AttendingMeeting_RO_ComponentTypeHandle, ref base.CheckedStateRef),
+				m_ServiceAvailables = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_ServiceAvailable_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PathInformation = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Pathfind_PathInformation_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Properties = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Buildings_PropertyRenter_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_CarKeepers = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_CarKeeper_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_BicycleOwners = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_BicycleOwner_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_ParkedCarData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Vehicles_ParkedCar_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PersonalCarData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Vehicles_PersonalCar_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Targets = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Common_Target_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_OnlineShoppings = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_OnlineShopping_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_CurrentBuildings = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_CurrentBuilding_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_OutsideConnections = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Objects_OutsideConnection_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_HouseholdMembers = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_HouseholdMember_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Households = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_Household_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_TouristHouseholds = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_TouristHousehold_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_CommuterHouseholds = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_CommuterHousehold_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Workers = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_Worker_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_DeliveryTrucks = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Vehicles_DeliveryTruck_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_StorageCompanies = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_StorageCompany_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Resources = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Economy_Resources_RO_BufferLookup, ref base.CheckedStateRef),
+				m_HouseholdCitizens = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Citizens_HouseholdCitizen_RO_BufferLookup, ref base.CheckedStateRef),
+				m_OwnedVehicles = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Vehicles_OwnedVehicle_RO_BufferLookup, ref base.CheckedStateRef),
+				m_GuestVehicles = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Vehicles_GuestVehicle_RO_BufferLookup, ref base.CheckedStateRef),
+				m_LayoutElements = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Vehicles_LayoutElement_RO_BufferLookup, ref base.CheckedStateRef),
+				m_ResourcePrefabs = m_ResourceSystem.GetPrefabs(),
+				m_ResourceDatas = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_ResourceData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PrefabRefData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_PrefabRef_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PrefabCarData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_CarData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_ObjectGeometryData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_ObjectGeometryData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PrefabHumanData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_HumanData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_CoordinatedMeetings = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_CoordinatedMeeting_RW_ComponentLookup, ref base.CheckedStateRef),
+				m_HaveCoordinatedMeetingDatas = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Prefabs_HaveCoordinatedMeetingData_RO_BufferLookup, ref base.CheckedStateRef),
+				m_OutsideConnectionDatas = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_OutsideConnectionData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Populations = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_City_Population_RW_ComponentLookup, ref base.CheckedStateRef),
+				m_CurrentDistrictData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Areas_CurrentDistrict_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_CurrentOverlayDistrictData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Areas_CurrentOverlayDistrict_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_DistrictModifiers = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Areas_DistrictModifier_RO_BufferLookup, ref base.CheckedStateRef),
+				m_TimeOfDay = m_TimeSystem.normalizedTime,
+				m_FrameIndex = m_SimulationSystem.frameIndex,
+				m_RandomSeed = RandomSeed.Next(),
+				m_PathfindTypes = m_PathfindTypes,
+				m_HumanChunks = m_ResidentPrefabQuery.ToArchetypeChunkListAsync(base.World.UpdateAllocator.ToAllocator, out var outJobHandle),
+				m_PersonalCarSelectData = m_PersonalCarSelectData,
+				m_PathfindQueue = m_PathfindSetupSystem.GetQueue(this, 80, 16).AsParallelWriter(),
+				m_CommandBuffer = m_EndFrameBarrier.CreateCommandBuffer().AsParallelWriter(),
+				m_EconomyParameterData = m_EconomyParameterQuery.GetSingleton<EconomyParameterData>(),
+				m_TripPriorityParameters = m_TripPriorityParametersQuery.GetSingleton<TripPriorityParametersData>(),
+				m_City = m_CitySystem.City,
+				m_SalesQueue = m_SalesQueue.AsParallelWriter(),
+				m_BuyerOutcomes = m_BuyerOutcomes,
+				m_FailedShoppingOrigins = m_FailedShoppingOrigins,
+				m_FailedShoppingResources = m_FailedShoppingResources
+			};
+			base.Dependency = JobChunkExtensions.ScheduleParallel(jobData, m_BuyerQuery, JobHandle.CombineDependencies(base.Dependency, outJobHandle, jobHandle));
+			m_ResourceSystem.AddPrefabsReader(base.Dependency);
+			m_EndFrameBarrier.AddJobHandleForProducer(base.Dependency);
+			m_PathfindSetupSystem.AddQueueWriter(base.Dependency);
+			m_WriteDeps = JobHandle.CombineDependencies(base.Dependency, m_WriteDeps);
+			BuyJob jobData2 = new BuyJob
+			{
+				m_Resources = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Economy_Resources_RW_BufferLookup, ref base.CheckedStateRef),
+				m_SalesQueue = m_SalesQueue,
+				m_Services = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_ServiceAvailable_RW_ComponentLookup, ref base.CheckedStateRef),
+				m_TransformDatas = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Objects_Transform_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PropertyRenters = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Buildings_PropertyRenter_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_OwnedVehicles = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Vehicles_OwnedVehicle_RO_BufferLookup, ref base.CheckedStateRef),
+				m_HouseholdCitizens = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Citizens_HouseholdCitizen_RO_BufferLookup, ref base.CheckedStateRef),
+				m_HouseholdAnimals = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Citizens_HouseholdAnimal_RO_BufferLookup, ref base.CheckedStateRef),
+				m_Prefabs = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_PrefabRef_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_ServiceCompanies = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_ServiceCompanyData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Storages = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_StorageCompany_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_Households = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Citizens_Household_RW_ComponentLookup, ref base.CheckedStateRef),
+				m_BuyingCompanies = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_BuyingCompany_RW_ComponentLookup, ref base.CheckedStateRef),
+				m_ResourceDatas = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Prefabs_ResourceData_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_TradeCosts = InternalCompilerInterface.GetBufferLookup(ref __TypeHandle.__Game_Companies_TradeCost_RW_BufferLookup, ref base.CheckedStateRef),
+				m_CompanyStatistics = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Companies_CompanyStatisticData_RW_ComponentLookup, ref base.CheckedStateRef),
+				m_OutsideConnections = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_Objects_OutsideConnection_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_ResourcePrefabs = m_ResourceSystem.GetPrefabs(),
+				m_RandomSeed = RandomSeed.Next(),
+				m_FrameIndex = m_SimulationSystem.frameIndex,
+				m_PersonalCarSelectData = m_PersonalCarSelectData,
+				m_PopulationData = InternalCompilerInterface.GetComponentLookup(ref __TypeHandle.__Game_City_Population_RO_ComponentLookup, ref base.CheckedStateRef),
+				m_PopulationEntity = m_PopulationQuery.GetSingletonEntity(),
+				m_CitizenConsumptionAccumulator = m_CityProductionStatisticSystem.GetCityResourceUsageAccumulator(CityProductionStatisticSystem.CityResourceUsage.Consumer.Citizens, out var deps),
+				m_CommandBuffer = m_EndFrameBarrier.CreateCommandBuffer()
+			};
+			base.Dependency = IJobExtensions.Schedule(jobData2, JobHandle.CombineDependencies(base.Dependency, deps));
+			m_PersonalCarSelectData.PostUpdate(base.Dependency);
+			m_ResourceSystem.AddPrefabsReader(base.Dependency);
+			m_TaxSystem.AddReader(base.Dependency);
+			m_CityProductionStatisticSystem.AddCityUsageAccumulatorWriter(CityProductionStatisticSystem.CityResourceUsage.Consumer.Citizens, base.Dependency);
+			m_EndFrameBarrier.AddJobHandleForProducer(base.Dependency);
+		}
+	}
+
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	private void __AssignQueries(ref SystemState state)
+	{
+		new EntityQueryBuilder(Allocator.Temp).Dispose();
+	}
+
+	protected override void OnCreateForCompiler()
+	{
+		base.OnCreateForCompiler();
+		__AssignQueries(ref base.CheckedStateRef);
+		__TypeHandle.__AssignHandles(ref base.CheckedStateRef);
+	}
+
+	[Preserve]
+	public RPFResourceBuyerSystem()
+	{
+	}
 }
 }

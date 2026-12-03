@@ -89,7 +89,8 @@ namespace RealisticPathFinding.Patches
         typeof(PrefabPathfindCarData),
         typeof(PrefabPathfindTransportData),
         typeof(RuleFlags),
-        typeof(float) })]
+        typeof(float),
+        typeof(PrefabCarLaneData) })]
     static class Patch_GetTaxiDriveSpecification
     {
         static void Postfix(ref PathSpecification __result, ref NetCarLane carLaneData) =>

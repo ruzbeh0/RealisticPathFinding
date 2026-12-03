@@ -3,6 +3,7 @@ using Game.Citizens;
 using Game.Common;
 using Game.Serialization.DataMigration;
 using Game.Simulation;
+using Game.Tools;
 using Unity.Burst;
 using Unity.Burst.Intrinsics;
 using Unity.Collections;
@@ -29,9 +30,11 @@ namespace RealisticPathFinding.Systems
             m_EndFrameBarrier = World.GetOrCreateSystemManaged<EndFrameBarrier>();
 
             // All citizens that have a BicycleOwner component (enabled or disabled)
-            m_CitizenQuery = GetEntityQuery(
-                ComponentType.ReadOnly<Citizen>(),
-                ComponentType.ReadWrite<BicycleOwner>());
+            m_CitizenQuery = GetEntityQuery(new EntityQueryDesc {
+                All = new[] { ComponentType.ReadOnly<Citizen>(), ComponentType.ReadWrite<BicycleOwner>() },
+                None = new[] { ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>() },
+                Options = EntityQueryOptions.IgnoreComponentEnabledState
+            });
 
             RequireForUpdate(m_CitizenQuery);
         }
@@ -87,7 +90,7 @@ namespace RealisticPathFinding.Systems
                 in v128 chunkEnabledMask)
             {
                 var entities = chunk.GetNativeArray(EntityType);
-                var citizens = chunk.GetNativeArray(CitizenType);
+                var citizens = chunk.GetNativeArray(ref CitizenType);
                 var owners = chunk.GetNativeArray(ref BicycleOwnerType);
 
                 int count = chunk.Count;

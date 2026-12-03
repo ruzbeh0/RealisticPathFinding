@@ -18,6 +18,7 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Jobs;
+using Unity.Mathematics;
 using UnityEngine.Scripting;
 
 namespace RealisticPathFinding.Systems
@@ -32,11 +33,12 @@ namespace RealisticPathFinding.Systems
     public partial class RPFResidentActionsSystem : GameSystemBase
     {
         // Queues provided by the producer (RPFResidentAISystem) each frame
-        public NativeQueue<Game.Simulation.ResidentAISystem.Boarding> m_BoardingQueue;
-        public NativeQueue<Game.Simulation.ResidentAISystem.ResidentAction> m_ActionQueue;
+        public NativeQueue<RPFResidentAISystem.Boarding> m_BoardingQueue;
+        public NativeQueue<RPFResidentAISystem.ResidentAction> m_ActionQueue;
 
         // The producer writes its scheduling handle here; we combine with our own
         public JobHandle m_Dependency;
+        public bool m_HasPendingBatch;
 
         // Systems used exactly like vanilla
         private EndFrameBarrier m_EndFrameBarrier;
@@ -86,6 +88,10 @@ namespace RealisticPathFinding.Systems
         [Preserve]
         protected override void OnUpdate()
         {
+            // A loading/settings guard can skip the producer. Never consume or
+            // dispose the previous frame's already scheduled queues twice.
+            if (!m_HasPendingBatch) return;
+            m_HasPendingBatch = false;
             // 1) Combine producer deps (from RPFResidentAISystem) with our own
             var dep = JobHandle.CombineDependencies(Dependency, m_Dependency);
 
@@ -95,7 +101,10 @@ namespace RealisticPathFinding.Systems
             var feeQueue = m_ServiceFeeSystem.GetFeeQueue(out JobHandle feeWriter);
             var transQueue = m_TransportUsageTrackSystem.GetQueue(out JobHandle transWriter);
 
-            var addedThisFrame = new NativeParallelHashSet<Entity>(1024, Allocator.TempJob);
+            // These containers must remain valid for the entire boarding job. A large
+            // boarding backlog can span more than four frames, so Temp/TempJob is unsafe.
+            var freeSpaceMap = new NativeParallelHashMap<Entity, int3>(20, Allocator.Persistent);
+            var addedThisFrame = new NativeParallelHashSet<Entity>(1024, Allocator.Persistent);
 
             // 3) Build BoardingJob with ALL lookups it needs (you already wired these in previous step)
             var boardingJob = new RPFResidentAISystem.BoardingJob
@@ -104,7 +113,7 @@ namespace RealisticPathFinding.Systems
                 m_Bicycles = GetComponentLookup<Bicycle>(true),
                 m_PlaybackLayers = GetBufferLookup<PlaybackLayer>(false),
 
-                m_Citizens = GetComponentLookup<Game.Citizens.Citizen>(true),
+                m_Citizens = GetComponentLookup<Game.Citizens.Citizen>(false),
                 m_Transforms = GetComponentLookup<Game.Objects.Transform>(true),
                 m_PrefabRefData = GetComponentLookup<Game.Prefabs.PrefabRef>(true),
                 m_ObjectGeometryData = GetComponentLookup<Game.Prefabs.ObjectGeometryData>(true),
@@ -147,13 +156,15 @@ namespace RealisticPathFinding.Systems
                 m_Connecteds = GetComponentLookup<Connected>(true),
                 m_Owners = GetComponentLookup<Owner>(true),
                 m_OutsideConnections = GetComponentLookup<Game.Objects.OutsideConnection>(true),
-                m_AddedThisFrame = addedThisFrame
+                m_AddedThisFrame = addedThisFrame,
+                m_FreeSpaceMap = freeSpaceMap
             };
 
             // 4) Combine the producer dep with the three writer deps (tree/stats/fee)
             var boardingDeps = JobUtils.CombineDependencies(dep, treeWriter, statsWriter, feeWriter, transWriter);
             var boardingHandle = boardingJob.Schedule(boardingDeps);
-            addedThisFrame.Dispose(boardingHandle);
+            var freeSpaceDisposeHandle = freeSpaceMap.Dispose(boardingHandle);
+            var addedThisFrameDisposeHandle = addedThisFrame.Dispose(boardingHandle);
 
             // 5) Resident action (mail) job (small; same fields as vanilla)
             var actionJob = new RPFResidentAISystem.ResidentActionJob
@@ -169,8 +180,8 @@ namespace RealisticPathFinding.Systems
             var actionHandle = actionJob.Schedule(dep);
 
             // 6) Dispose per-frame queues (vanilla pattern)
-            m_BoardingQueue.Dispose(boardingHandle);
-            m_ActionQueue.Dispose(actionHandle);
+            var boardingQueueDisposeHandle = m_BoardingQueue.Dispose(boardingHandle);
+            var actionQueueDisposeHandle = m_ActionQueue.Dispose(actionHandle);
 
             // 7) Register writers + ECB playback at EndFrame (vanilla pattern)
             m_CityStatisticsSystem.AddWriter(boardingHandle);
@@ -182,9 +193,26 @@ namespace RealisticPathFinding.Systems
             m_EndFrameBarrier.AddJobHandleForProducer(actionHandle);
 
             // 8) Publish combined dependency
-            Dependency = JobHandle.CombineDependencies(boardingHandle, actionHandle);
+            Dependency = JobHandle.CombineDependencies(JobHandle.CombineDependencies(
+                freeSpaceDisposeHandle,
+                addedThisFrameDisposeHandle,
+                actionHandle), JobHandle.CombineDependencies(boardingQueueDisposeHandle, actionQueueDisposeHandle));
 
 
+        }
+
+        [Preserve]
+        protected override void OnDestroy()
+        {
+            Dependency.Complete();
+            m_Dependency.Complete();
+            if (m_HasPendingBatch)
+            {
+                if (m_BoardingQueue.IsCreated) m_BoardingQueue.Dispose();
+                if (m_ActionQueue.IsCreated) m_ActionQueue.Dispose();
+                m_HasPendingBatch = false;
+            }
+            base.OnDestroy();
         }
 
         [Preserve] public RPFResidentActionsSystem() { }

@@ -6,6 +6,7 @@ using Game.Modding;
 using Game.SceneFlow;
 using HarmonyLib;
 using RealisticPathFinding.Systems;
+using RealisticPathFinding.Utils;
 using System.IO;
 using System.Linq;
 using Unity.Collections;
@@ -23,7 +24,11 @@ namespace RealisticPathFinding
 
         public void OnLoad(UpdateSystem updateSystem)
         {
+#if !DEBUG
+            log.effectivenessLevel = Level.Warn;
+#endif
             log.Info(nameof(OnLoad));
+            GameApiCompatibility.Validate();
 
             if (!Directory.Exists(SettingsFolder))
             {
@@ -45,10 +50,25 @@ namespace RealisticPathFinding
             {
                 if (modInfo.asset.name.Equals("Time2Work"))
                 {
-                    Mod.log.Info($"Loaded Realistic Trips Mod with time factor: {Time2WorkInterop.GetFactor()}");
+                    Mod.log.Info("Realistic Trips detected; its clock factor will be read when simulation runs.");
                     realisticTripsMod = true;
                 }
             }
+            Time2WorkInterop.Configure(realisticTripsMod);
+
+            // Patch first: a missing overload must not leave vanilla disabled.
+            var harmony = new Harmony(harmonyID);
+            try
+            {
+                harmony.PatchAll(typeof(Mod).Assembly);
+            }
+            catch
+            {
+                harmony.UnpatchAll(harmonyID);
+                throw;
+            }
+            foreach (var patchedMethod in harmony.GetPatchedMethods())
+                log.Info($"Patched: {patchedMethod.DeclaringType?.FullName}.{patchedMethod.Name}");
 
             // Disable original systems
             World.DefaultGameObjectInjectionWorld.GetOrCreateSystemManaged<Game.Simulation.ResidentAISystem>().Enabled = false;
@@ -64,7 +84,7 @@ namespace RealisticPathFinding
             //updateSystem.UpdateAfter<Game.Simulation.ResidentAISystem.Actions,RealisticPathFinding.Systems.RPFResidentAISystem>(SystemUpdatePhase.GameSimulation);
             //updateSystem.UpdateAfter<RealisticPathFinding.Systems.RPFResidentAISystem, Game.Simulation.ResidentAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<RealisticPathFinding.Systems.WalkSpeedUpdaterSystem>(SystemUpdatePhase.GameSimulation);
-            updateSystem.UpdateAt<RealisticPathFinding.Systems.CarTurnAndHierarchyBiasSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<RealisticPathFinding.Systems.CarTurnAndHierarchyBiasSystem, Game.Pathfind.LanesModifiedSystem>(SystemUpdatePhase.ModificationEnd);
             updateSystem.UpdateBefore<RealisticPathFinding.Systems.CarPrefabTurnCostFactorSystem, Game.Pathfind.LanesModifiedSystem>(SystemUpdatePhase.ModificationEnd);
             updateSystem.UpdateAt<RealisticPathFinding.Systems.PedestrianWalkCostFactorSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<RealisticPathFinding.Systems.PedestrianCrosswalkCostFactorSystem>(SystemUpdatePhase.GameSimulation);
@@ -76,22 +96,13 @@ namespace RealisticPathFinding
             updateSystem.UpdateAt<RealisticPathFinding.Systems.RPFResourceBuyerSystem>(SystemUpdatePhase.GameSimulation);
 
 
-            //Harmony
-            var harmony = new Harmony(harmonyID);
-            //Harmony.DEBUG = true;
-            harmony.PatchAll(typeof(Mod).Assembly);
-            var patchedMethods = harmony.GetPatchedMethods().ToArray();
-            log.Info($"Plugin {harmonyID} made patches! Patched methods: " + patchedMethods);
-            foreach (var patchedMethod in patchedMethods)
-            {
-                log.Info($"Patched: {patchedMethod.DeclaringType?.FullName}.{patchedMethod.Name}");
-            }
-
         }
 
         public void OnDispose()
         {
             log.Info(nameof(OnDispose));
+            new Harmony(harmonyID).UnpatchAll(harmonyID);
+            Time2WorkInterop.Configure(false);
             if (m_Setting != null)
             {
                 m_Setting.UnregisterInOptionsUI();

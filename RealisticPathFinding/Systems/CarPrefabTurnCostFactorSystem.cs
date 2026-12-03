@@ -1,4 +1,5 @@
 using Game;
+using Colossal.Serialization.Entities;
 using Game.Pathfind;
 using Game.Prefabs;
 using RealisticPathFinding.Utils;
@@ -17,6 +18,7 @@ namespace RealisticPathFinding.Systems
         public PathfindCosts CurveAngle;
         public PathfindCosts UTurn;
         public PathfindCosts UnsafeUTurn;
+        public float AppliedTurnFactor, AppliedUTurnFactor;
     }
 
     /// <summary>
@@ -52,6 +54,26 @@ namespace RealisticPathFinding.Systems
             base.OnDestroy();
         }
 
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            using (var entities = _carPrefabQ.ToEntityArray(Allocator.Temp))
+                foreach (var entity in entities) {
+                    if (!EntityManager.HasComponent<CarTurnCostOrig>(entity)) continue;
+                    var original = EntityManager.GetComponentData<CarTurnCostOrig>(entity);
+                    var data = EntityManager.GetComponentData<PathfindCarData>(entity);
+                    data.m_TurningCost = PathfindCostUtils.RestoreOwned(data.m_TurningCost, original.Turning, original.AppliedTurnFactor);
+                    data.m_UnsafeTurningCost = PathfindCostUtils.RestoreOwned(data.m_UnsafeTurningCost, original.UnsafeTurning, original.AppliedTurnFactor);
+                    data.m_CurveAngleCost = PathfindCostUtils.RestoreOwned(data.m_CurveAngleCost, original.CurveAngle, original.AppliedTurnFactor);
+                    data.m_UTurnCost = PathfindCostUtils.RestoreOwned(data.m_UTurnCost, original.UTurn, original.AppliedUTurnFactor);
+                    data.m_UnsafeUTurnCost = PathfindCostUtils.RestoreOwned(data.m_UnsafeUTurnCost, original.UnsafeUTurn, original.AppliedUTurnFactor);
+                    EntityManager.SetComponentData(entity, data);
+                    EntityManager.RemoveComponent<CarTurnCostOrig>(entity);
+                }
+            _settingsInitialized = false;
+            Enabled = true;
+            base.OnGamePreload(purpose, mode);
+        }
+
         private void OnSettingsApplied(Game.Settings.Setting _)
         {
             float newTurnMultiplier = GetTurnMultiplier();
@@ -77,6 +99,9 @@ namespace RealisticPathFinding.Systems
         {
             float turnMultiplier = GetTurnMultiplier();
             float uTurnMultiplier = GetUTurnMultiplier();
+            _lastTurnMultiplier = turnMultiplier;
+            _lastUTurnMultiplier = uTurnMultiplier;
+            _settingsInitialized = true;
             bool baseline =
                 PathfindCostUtils.AlmostEqual(turnMultiplier, 1f) &&
                 PathfindCostUtils.AlmostEqual(uTurnMultiplier, 1f);
@@ -114,6 +139,9 @@ namespace RealisticPathFinding.Systems
                         EntityManager.AddComponentData(e, orig);
                     }
 
+                    orig.AppliedTurnFactor = turnMultiplier;
+                    orig.AppliedUTurnFactor = uTurnMultiplier;
+                    EntityManager.SetComponentData(e, orig);
                     var turning = orig.Turning; turning.m_Value *= turnMultiplier;
                     var unsafeTurning = orig.UnsafeTurning; unsafeTurning.m_Value *= turnMultiplier;
                     var curveAngle = orig.CurveAngle; curveAngle.m_Value *= turnMultiplier;
@@ -139,7 +167,10 @@ namespace RealisticPathFinding.Systems
             }
 
             if (prefabUpdates > 0)
+            {
                 Mod.log.Info($"[RPF] CarPrefabTurnCostFactorSystem: turn={turnMultiplier:F3}, uturn={uTurnMultiplier:F3}, prefabs_total={prefabCount}, prefab_updates={prefabUpdates}");
+                World.GetExistingSystemManaged<CarTurnAndHierarchyBiasSystem>()?.RequestRefresh(true, false);
+            }
 
             // Baseline is not a no-op if cached originals exist: it may still need to restore costs.
             if (baseline && !sawCachedOrig)

@@ -1,5 +1,6 @@
 // RealisticPathFinding.Systems/PedestrianCrosswalkCostFactorSystem.cs
 using Game;
+using Colossal.Serialization.Entities;
 using Game.Pathfind;
 using Game.Prefabs;
 using Unity.Collections;
@@ -15,6 +16,7 @@ namespace RealisticPathFinding.Systems
     {
         public PathfindCosts UnsafeCrosswalk;
         public PathfindCosts Crosswalk;
+        public float AppliedCrossFactor, AppliedUnsafeFactor;
     }
 
     /// <summary>
@@ -48,6 +50,23 @@ namespace RealisticPathFinding.Systems
             if (Mod.m_Setting != null)
                 Mod.m_Setting.onSettingsApplied -= OnSettingsApplied;
             base.OnDestroy();
+        }
+
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            using (var entities = _pedPrefabQ.ToEntityArray(Allocator.Temp))
+                foreach (var entity in entities) {
+                    if (!EntityManager.HasComponent<PedCrosswalkCostOrig>(entity)) continue;
+                    var original = EntityManager.GetComponentData<PedCrosswalkCostOrig>(entity);
+                    var data = EntityManager.GetComponentData<PathfindPedestrianData>(entity);
+                    data.m_CrosswalkCost = PathfindCostUtils.RestoreOwned(data.m_CrosswalkCost, original.Crosswalk, original.AppliedCrossFactor);
+                    data.m_UnsafeCrosswalkCost = PathfindCostUtils.RestoreOwned(data.m_UnsafeCrosswalkCost, original.UnsafeCrosswalk, original.AppliedUnsafeFactor);
+                    EntityManager.SetComponentData(entity, data);
+                    EntityManager.RemoveComponent<PedCrosswalkCostOrig>(entity);
+                }
+            _crossSettingsInitialized = false;
+            Enabled = true;
+            base.OnGamePreload(purpose, mode);
         }
 
         private void OnSettingsApplied(Game.Settings.Setting _)
@@ -86,6 +105,10 @@ namespace RealisticPathFinding.Systems
             bool disable = Mod.m_Setting?.disable_ped_cost == true;
             float cross = disable ? 1f : math.clamp(Mod.m_Setting?.ped_crosswalk_factor ?? 1f, 0.1f, 50f);
             float unsafeCross = disable ? 1f : math.clamp(Mod.m_Setting?.ped_unsafe_crosswalk_factor ?? 1f, 0.1f, 50f);
+            _lastCross = cross;
+            _lastUnsafe = unsafeCross;
+            _lastDisable = disable;
+            _crossSettingsInitialized = true;
             bool baseline = PathfindCostUtils.AlmostEqual(cross, 1f) && PathfindCostUtils.AlmostEqual(unsafeCross, 1f);
 
             int prefabUpdates = 0;
@@ -118,6 +141,9 @@ namespace RealisticPathFinding.Systems
                         EntityManager.AddComponentData(e, orig);
                     }
 
+                    orig.AppliedCrossFactor = cross;
+                    orig.AppliedUnsafeFactor = unsafeCross;
+                    EntityManager.SetComponentData(e, orig);
                     var unsafeCw = orig.UnsafeCrosswalk; unsafeCw.m_Value *= unsafeCross;
                     var cw = orig.Crosswalk; cw.m_Value *= cross;
 
@@ -135,7 +161,10 @@ namespace RealisticPathFinding.Systems
             }
 
             if (prefabUpdates > 0)
+            {
                 Mod.log.Info($"[RPF] PedestrianCrosswalkCostFactorSystem: crosswalk={cross:F3}, unsafe={unsafeCross:F3}, prefab_updates={prefabUpdates}");
+                World.GetExistingSystemManaged<CarTurnAndHierarchyBiasSystem>()?.RequestRefresh(false, true);
+            }
 
             // Baseline is not the same thing as "no work": if cached originals exist, this pass may
             // still need to restore them. Only exit early when nothing was ever cached.

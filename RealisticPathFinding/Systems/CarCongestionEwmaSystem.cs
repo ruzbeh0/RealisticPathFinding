@@ -1,12 +1,12 @@
-﻿// ------------------------------------------------------------
-//  Burst sampler + EWMA applier (single system)
-// ------------------------------------------------------------
+using Colossal.Serialization.Entities;
 using Game;
 using Game.Common;
 using Game.Net;
 using Game.Pathfind;
-using Game.Prefabs;
-using Game.Vehicles;                         // CarCurrentLane
+using Game.Simulation;
+using Game.Tools;
+using Game.Vehicles;
+using RealisticPathFinding.Utils;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
@@ -16,298 +16,153 @@ namespace RealisticPathFinding.Systems
 {
     public struct CarCongestionConfig : IComponentData
     {
-        // EWMA: new = alpha*sample + (1-alpha)*old
-        public float Alpha;              // e.g., 0.20 (responsive) … 0.05 (smooth)
-        public float UpdateThresholdSec; // only push if EWMA change ≥ this (e.g., 0.5s)
-        public float MaxSlowdownRatio;   // cap (EWMA/freeflow), e.g., 3.0
-        public float MaxDensityAdd;      // cap density add, e.g., 0.50
-        public float MinFreeflowMps;     // floor for speed when computing freeflow (e.g., 1.0)
-        public float MinSampleEmitSec;   // ignore micro-samples under this, e.g., 0.2
+        public float Alpha, UpdateThresholdSec, MaxSlowdownRatio, MaxDensityAdd, MinFreeflowMps, MinSampleEmitSec;
     }
 
-    // Per-lane EWMA state stored on lane entities
+    // Runtime-only state lives on its owner, so deleted lanes/cars reclaim it.
     public struct CarEdgeTiming : IComponentData
     {
-        public float FreeflowSec; // computed once from length/speed
-        public float EwmaSec;     // smoothed
+        public float FreeflowSec, EwmaSec, DensityAdd;
     }
 
-    // Per-vehicle timing scratch (which lane we’re timing + elapsed sec)
     public struct LaneSampleState : IComponentData
     {
         public Entity Lane;
         public float ElapsedSec;
+        public uint LastFrame;
     }
+
     public sealed partial class CarCongestionEwmaSystem : GameSystemBase
     {
-        // --- queries ---
-        EntityQuery _carsWithLaneQ;        // cars with CarCurrentLane AND LaneSampleState (for sampling)
-        EntityQuery _carsMissingStateQ;    // cars missing our LaneSampleState (to initialize)
-        ComponentLookup<CarCurrentLane> _carLaneLk;
-        ComponentLookup<Curve> _curveLk;
-        ComponentLookup<PrefabRef> _prefabLk;
-        ComponentLookup<RoadData> _roadDataLk;
-        public float CarModeWeight; // from settings
-
-        // Samples produced by the Burst job (this frame)
-        NativeQueue<Sample> _sampleQueue;
-
-        // Remember last density we pushed per lane (apply deltas, not stacks)
-        NativeParallelHashMap<Entity, float> _lastDensityAdd;
-
-        // Temporary aggregator (lane → sum,count) reused per frame
-        NativeParallelHashMap<Entity, Agg> _agg;
-
-        // Simple POD structs used in jobs
-        struct Sample { public Entity Owner; public float TravelSec; }
-        struct Agg { public float Sum; public int Cnt; }
+        private EntityQuery _carsWithLaneQ, _carsMissingStateQ;
+        private SimulationSystem _simulation;
+        private NativeQueue<Sample> _samples;
+        private NativeParallelHashMap<Entity, Aggregate> _aggregate;
+        public float CarModeWeight;
+        private struct Sample { public Entity Lane; public float Seconds; }
+        private struct Aggregate { public float Sum; public int Count; }
 
         protected override void OnCreate()
         {
             base.OnCreate();
-
-            _carsMissingStateQ = GetEntityQuery(new EntityQueryDesc
-            {
+            _simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
+            _carsMissingStateQ = GetEntityQuery(new EntityQueryDesc {
                 All = new[] { ComponentType.ReadOnly<CarCurrentLane>() },
-                None = new[] { ComponentType.ReadOnly<LaneSampleState>() }
+                None = new[] { ComponentType.Exclude<LaneSampleState>(), ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>() }
             });
-
-            _carsWithLaneQ = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[] { ComponentType.ReadWrite<LaneSampleState>(),
-                                ComponentType.ReadOnly<CarCurrentLane>() }
+            _carsWithLaneQ = GetEntityQuery(new EntityQueryDesc {
+                All = new[] { ComponentType.ReadWrite<LaneSampleState>(), ComponentType.ReadOnly<CarCurrentLane>() },
+                None = new[] { ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>() }
             });
+            _samples = new NativeQueue<Sample>(Allocator.Persistent);
+            _aggregate = new NativeParallelHashMap<Entity, Aggregate>(4096, Allocator.Persistent);
+            // The missing-state query is independently sufficient to bootstrap.
+            RequireAnyForUpdate(_carsMissingStateQ, _carsWithLaneQ);
+        }
 
-            _sampleQueue = new NativeQueue<Sample>(Allocator.Persistent);
-            _lastDensityAdd = new NativeParallelHashMap<Entity, float>(4096, Allocator.Persistent);
-            _agg = new NativeParallelHashMap<Entity, Agg>(4096, Allocator.Persistent);
-
-            // Create config singleton with sane defaults if missing
-            if (!SystemAPI.HasSingleton<CarCongestionConfig>())
-            {
-                var e = EntityManager.CreateEntity(typeof(CarCongestionConfig));
-                EntityManager.SetComponentData(e, new CarCongestionConfig
-                {
-                    Alpha = 0.20f,
-                    UpdateThresholdSec = 0.5f,
-                    MaxSlowdownRatio = 3.0f,
-                    MaxDensityAdd = 0.50f,
-                    MinFreeflowMps = 1.0f,
-                    MinSampleEmitSec = 0.2f
-                });
-            }
-
-            RequireForUpdate(_carsWithLaneQ);
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            Dependency.Complete();
+            _samples.Clear(); _aggregate.Clear();
+            base.OnGamePreload(purpose, mode);
         }
 
         protected override void OnDestroy()
         {
-            if (_sampleQueue.IsCreated) _sampleQueue.Dispose();
-            if (_lastDensityAdd.IsCreated) _lastDensityAdd.Dispose();
-            if (_agg.IsCreated) _agg.Dispose();
+            Dependency.Complete();
+            if (_samples.IsCreated) _samples.Dispose();
+            if (_aggregate.IsCreated) _aggregate.Dispose();
             base.OnDestroy();
         }
 
-        public override int GetUpdateInterval(SystemUpdatePhase phase)
-        {
-            // light but effective cadence; tweak as desired
-            return 262144 / 64; // ~every 7.5 in-game minutes
-        }
+        // Bounded Burst sampling at about one simulation second; elapsed time is
+        // based on frame deltas, not the one-frame DeltaTime of a throttled pass.
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => (int)LaneObservationPolicy.SampleFrames;
 
         protected override void OnUpdate()
         {
-            if (SimulationGuard.IsGameLoading())
-                return;
-
-            _carLaneLk = GetComponentLookup<CarCurrentLane>(true);
-            _curveLk = GetComponentLookup<Curve>(true);
-            _prefabLk = GetComponentLookup<PrefabRef>(true);
-            _roadDataLk = GetComponentLookup<RoadData>(true);
-
-            var cfg = SystemAPI.GetSingleton<CarCongestionConfig>();
+            if (SimulationGuard.IsGameLoading() || Mod.m_Setting == null) return;
+            uint frame = _simulation.frameIndex;
+            // One batched structural change; the Burst sampler initializes fresh
+            // zero-valued states without a main-thread loop over the car population.
+            EntityManager.AddComponent<LaneSampleState>(_carsMissingStateQ);
             var s = Mod.m_Setting;
-
-            cfg.Alpha = s?.cong_alpha ?? cfg.Alpha;
-            cfg.UpdateThresholdSec = s?.cong_min_push_sec ?? cfg.UpdateThresholdSec;
-            cfg.MaxSlowdownRatio = s?.cong_max_ratio ?? cfg.MaxSlowdownRatio;
-            cfg.MaxDensityAdd = s?.cong_max_density ?? cfg.MaxDensityAdd;
-            cfg.MinFreeflowMps = s?.cong_min_ff_mps ?? cfg.MinFreeflowMps;
-            cfg.MinSampleEmitSec = s?.cong_min_sample_sec ?? cfg.MinSampleEmitSec;
-
-            // 1) Ensure newly-seen cars have our LaneSampleState (main thread init)
-            using (var newCars = _carsMissingStateQ.ToEntityArray(Allocator.Temp))
-            {
-                foreach (var v in newCars)
-                {
-                    var cur = _carLaneLk[v];
-                    EntityManager.AddComponentData(v, new LaneSampleState { Lane = cur.m_Lane, ElapsedSec = 0f });
-                }
+            var sampleJob = new SampleJob { Frame = frame, MinSeconds = math.max(0f, s.cong_min_sample_sec), Out = _samples.AsParallelWriter() };
+            Dependency = sampleJob.ScheduleParallel(_carsWithLaneQ, Dependency);
+            Dependency.Complete();
+            _aggregate.Clear();
+            while (_samples.TryDequeue(out var sample)) {
+                _aggregate.TryGetValue(sample.Lane, out var aggregate);
+                aggregate.Sum += sample.Seconds; aggregate.Count++;
+                _aggregate[sample.Lane] = aggregate;
             }
-
-            CarModeWeight = Mod.m_Setting?.car_mode_weight ?? 1f;
-
-
-            // 2) Burst job: accumulate time per vehicle and emit a sample on lane change
-            var job = new SampleJob
-            {
-                DeltaTime = SystemAPI.Time.DeltaTime,
-                MinEmitSec = cfg.MinSampleEmitSec,
-                Out = _sampleQueue.AsParallelWriter()
-            };
-            Dependency = job.ScheduleParallel(_carsWithLaneQ, Dependency);
-            Dependency.Complete(); // we’ll drain queue on main thread right after
-
-            // 3) Drain samples into a per-lane aggregator
-            _agg.Clear();
-            while (_sampleQueue.TryDequeue(out var sample))
-            {
-                if (!_agg.TryGetValue(sample.Owner, out var a)) a = default;
-                a.Sum += math.max(0.01f, sample.TravelSec);
-                a.Cnt += 1;
-                _agg[sample.Owner] = a;
-            }
-
-            if (_agg.Count() == 0) return;
-
-            // 4) Apply EWMA & update path graph density (main thread)
-            var pqs = World.GetOrCreateSystemManaged<PathfindQueueSystem>();
-            var data = pqs.GetDataContainer(out var dep); dep.Complete();
-
-            using var lanes = _agg.GetKeyArray(Allocator.Temp);
-            for (int i = 0; i < lanes.Length; i++)
-            {
-                var lane = lanes[i];
-                var a = _agg[lane];
-
-                // Guard: need prefab to read speed limit; skip if missing
-                if (!_prefabLk.HasComponent(lane)) continue;
-                var prefab = _prefabLk[lane].m_Prefab;
-                if (prefab == Entity.Null || !_roadDataLk.HasComponent(prefab)) continue;
-
-                var rd = _roadDataLk[prefab];
-
-                // State component on lane (create if absent)
-                CarEdgeTiming t;
-                bool has = EntityManager.HasComponent<CarEdgeTiming>(lane);
-                t = has ? EntityManager.GetComponentData<CarEdgeTiming>(lane) : default;
-
-                // Compute baseline freeflow once
-                if (t.FreeflowSec <= 0f)
-                {
-                    float lengthM = EstimateLaneLengthMeters(lane, _curveLk);
-                    float mps = math.max(cfg.MinFreeflowMps, rd.m_SpeedLimit); // prefab speed limit as proxy
-                    t.FreeflowSec = math.max(0.01f, lengthM / mps);
-                    if (t.EwmaSec <= 0f) t.EwmaSec = t.FreeflowSec;
-                }
-
-                float sampleAvg = a.Sum / math.max(1, a.Cnt);
-                float old = t.EwmaSec;
-                float alphaUp = cfg.Alpha;       
-                float alphaDown = cfg.Alpha * 0.7f; // slower recovery
-                float alpha = (sampleAvg > old) ? alphaUp : alphaDown;
-                float ewma = alpha * sampleAvg + (1f - alpha) * old;
-
-                if (math.abs(ewma - old) < cfg.UpdateThresholdSec)
-                {
-                    // small change → skip write
-                    continue;
-                }
-
-                t.EwmaSec = ewma;
-                if (has) EntityManager.SetComponentData(lane, t);
-                else EntityManager.AddComponentData(lane, t);
-
-                // Convert slowdown into density, with mode bias applied
-                // Base ratio from EWMA vs freeflow:
-                float ratio = ewma / math.max(0.01f, t.FreeflowSec);
-
-                // Add global mode bias: (car_mode_weight - 1)
-                //  < 0: prefer cars  (lower cost)
-                //  > 0: penalize cars (higher cost)
-                ratio += (CarModeWeight - 1f);
-
-                // Clamp final ratio
-                ratio = math.clamp(ratio, 0f, cfg.MaxSlowdownRatio);
-
-                // Map to density add:
-                // allow negative when car_mode_weight < 1 so we can reduce road cost
-                float densityAdd = math.clamp(ratio - 1f, -cfg.MaxSlowdownRatio, cfg.MaxDensityAdd);
-
-                // Push delta into graph (unchanged logic)
-                if (TryGetEdge(data, lane, out var eid))
-                {
-                    float prev = _lastDensityAdd.TryGetValue(lane, out var p) ? p : 0f;
-                    float delta = densityAdd - prev;
-                    float maxStep = 0.08f;
-                    delta = math.clamp(delta, -maxStep, maxStep);
-                    if (math.abs(delta) >= 1e-4f)
-                    {
-                        ref float density = ref data.SetDensity(eid);
-                        density += delta;
-                        _lastDensityAdd[lane] = densityAdd;
+            if (_aggregate.Count() == 0) return;
+            CarModeWeight = math.max(0f, s.car_mode_weight);
+            var updates = new DensityAction(Allocator.Persistent);
+            bool transferred = false;
+            try {
+                using (var lanes = _aggregate.GetKeyArray(Allocator.Temp))
+                    foreach (var lane in lanes) {
+                        if (!EntityManager.Exists(lane) || !EntityManager.HasComponent<CarLane>(lane) ||
+                            !EntityManager.HasComponent<Curve>(lane) || EntityManager.HasComponent<Deleted>(lane) || EntityManager.HasComponent<Temp>(lane)) continue;
+                        var carLane = EntityManager.GetComponentData<CarLane>(lane);
+                        var curve = EntityManager.GetComponentData<Curve>(lane);
+                        float freeflow = math.max(0.01f, curve.m_Length / math.max(math.max(0.01f, s.cong_min_ff_mps), carLane.m_SpeedLimit));
+                        bool hadState = EntityManager.HasComponent<CarEdgeTiming>(lane);
+                        var timing = hadState ? EntityManager.GetComponentData<CarEdgeTiming>(lane) : new CarEdgeTiming { EwmaSec = freeflow };
+                        // Rebase geometry/speed when native lane properties change.
+                        if (math.abs(timing.FreeflowSec - freeflow) > 0.01f) timing.EwmaSec = freeflow;
+                        timing.FreeflowSec = freeflow;
+                        var aggregate = _aggregate[lane];
+                        float mean = aggregate.Sum / math.max(1, aggregate.Count);
+                        float alpha = math.clamp(s.cong_alpha, 0f, 1f) * (mean < timing.EwmaSec ? 0.7f : 1f);
+                        // Keep small observations in the EWMA even when they do
+                        // not yet justify a graph update; otherwise the threshold
+                        // permanently discards repeated small congestion samples.
+                        timing.EwmaSec = math.lerp(timing.EwmaSec, mean, alpha);
+                        float maximumRatio = math.max(1f, s.cong_max_ratio);
+                        float ratio = math.clamp(timing.EwmaSec / freeflow + CarModeWeight - 1f, 0f, maximumRatio);
+                        float desiredDensity = math.clamp(ratio - 1f, -maximumRatio, math.max(0f, s.cong_max_density));
+                        float applied = math.abs((desiredDensity - timing.DensityAdd) * freeflow) >= math.max(0f, s.cong_min_push_sec)
+                            ? LaneCostPolicy.StepDensity(timing.DensityAdd, desiredDensity) : timing.DensityAdd;
+                        bool changed = math.abs(applied - timing.DensityAdd) >= 0.0001f;
+                        timing.DensityAdd = applied;
+                        if (hadState) EntityManager.SetComponentData(lane, timing); else EntityManager.AddComponentData(lane, timing);
+                        if (!changed) continue;
+                        // Supply the native raw density; the managed queue adapter adds
+                        // hierarchy + current measured congestion once for every worker.
+                        float density = 0.01f;
+                        if (EntityManager.HasComponent<Owner>(lane)) {
+                            Entity owner = EntityManager.GetComponentData<Owner>(lane).m_Owner;
+                            if (EntityManager.HasComponent<Density>(owner)) density = math.max(density, EntityManager.GetComponentData<Density>(owner).m_Density);
+                        }
+                        updates.m_DensityData.Enqueue(new DensityActionData { m_Owner = lane, m_Density = math.sqrt(density) });
                     }
+                if (updates.m_DensityData.Count > 0) {
+                    World.GetOrCreateSystemManaged<PathfindQueueSystem>().Enqueue(updates, Dependency);
+                    transferred = true;
                 }
-
             }
-
-            pqs.AddDataReader(default);
+            finally { if (!transferred) updates.Dispose(); }
         }
 
-        // ---------- Burst job: per-vehicle sampler ----------
         [BurstCompile]
-        partial struct SampleJob : IJobEntity
+        private partial struct SampleJob : IJobEntity
         {
-            public float DeltaTime;
-            public float MinEmitSec;
-
+            public uint Frame;
+            public float MinSeconds;
             [WriteOnly] public NativeQueue<Sample>.ParallelWriter Out;
-
-            // Runs for entities that have both LaneSampleState and CarCurrentLane
-            void Execute(Entity v, ref LaneSampleState st, in CarCurrentLane cur)
+            private void Execute(ref LaneSampleState state, in CarCurrentLane car)
             {
-                Entity laneNow = cur.m_Lane;
-
-                // Still on same lane (or lane unknown): accumulate time
-                if (laneNow == Entity.Null || laneNow == st.Lane)
-                {
-                    st.ElapsedSec += DeltaTime;
-                    return;
+                if (state.LastFrame == 0 && state.Lane == Entity.Null) {
+                    state.LastFrame = Frame; state.Lane = car.m_Lane; state.ElapsedSec = 0f; return;
                 }
-
-                // Lane changed → emit sample if meaningful
-                if (st.Lane != Entity.Null && st.ElapsedSec >= MinEmitSec)
-                {
-                    Out.Enqueue(new Sample { Owner = st.Lane, TravelSec = st.ElapsedSec });
-                }
-
-                // Start timing new lane
-                st.Lane = laneNow;
-                st.ElapsedSec = 0f;
+                bool emit = LaneObservationPolicy.Observe(ref state.ElapsedSec, Frame, state.LastFrame,
+                    car.m_Lane != Entity.Null, car.m_Lane == state.Lane, MinSeconds, out float observed);
+                state.LastFrame = Frame;
+                if (emit && state.Lane != Entity.Null) Out.Enqueue(new Sample { Lane = state.Lane, Seconds = observed });
+                state.Lane = car.m_Lane;
             }
-        }
-
-        // ---------- helpers ----------
-        static bool TryGetEdge(NativePathfindData data, Entity owner, out EdgeID id)
-        {
-            if (data.GetEdge(owner, out id)) return true;
-            if (data.GetSecondaryEdge(owner, out id)) return true;
-            id = default; return false;
-        }
-
-        static float EstimateLaneLengthMeters(Entity lane, ComponentLookup<Curve> curveLk)
-        {
-            if (curveLk.HasComponent(lane))
-            {
-                var b = curveLk[lane].m_Bezier; // Bezier4x3 (a,b,c,d)
-                // 5-point polyline approx
-                float3 p0 = b.a;
-                float3 p1 = math.lerp(b.a, b.b, 1f / 3f);
-                float3 p2 = math.lerp(b.b, b.c, 0.5f);
-                float3 p3 = math.lerp(b.c, b.d, 2f / 3f);
-                float3 p4 = b.d;
-                return math.distance(p0, p1) + math.distance(p1, p2) + math.distance(p2, p3) + math.distance(p3, p4);
-            }
-            return 30f; // fallback if geometry missing
         }
     }
 }

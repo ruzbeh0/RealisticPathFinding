@@ -148,8 +148,7 @@ namespace RealisticPathFinding.Utils
                     ref currentRouteData);
 
                 int seconds = MathUtils.RoundToIntRandom(ref random, componentData.m_BoardingTime);
-                var wp = waitingPassengersData[pathElement.m_Target];
-                if (waitingPassengersData.HasComponent(pathElement.m_Target))
+                if (waitingPassengersData.TryGetComponent(pathElement.m_Target, out var wp))
                 {
                     seconds += (int)(wp.m_AverageWaitingTime / t2w_timefactor); // already in seconds
 
