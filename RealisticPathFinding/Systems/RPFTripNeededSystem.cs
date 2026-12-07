@@ -1126,6 +1126,9 @@ public partial class RPFTripNeededSystem : GameSystemBase
 							m_TaxiIgnoredRules = VehicleUtils.GetIgnoredPathfindRulesTaxiDefaults(),
 							m_MaxCost = m_TripPriorityParameters.GetMaxCost(priority)
 						};
+#if RPF_WORK_ROUTE_TRIAL
+                        parameters.m_MaxCost = RealisticPathFinding.Utils.WorkRouteBudgetPolicy.Apply(parameters.m_MaxCost, trips[0].m_Purpose == Purpose.GoingToWork);
+#endif
 						SetupQueueTarget origin = new SetupQueueTarget
 						{
 							m_Type = SetupTargetType.CurrentLocation,
@@ -1563,6 +1566,9 @@ public partial class RPFTripNeededSystem : GameSystemBase
 							}
 						}
 					}
+#if RPF_WORK_ROUTE_TRIAL
+                    parameters2.m_MaxCost = RealisticPathFinding.Utils.WorkRouteBudgetPolicy.Apply(parameters2.m_MaxCost, trips[0].m_Purpose == Purpose.GoingToWork);
+#endif
 					SetupQueueItem value11 = new SetupQueueItem(entity, parameters2, origin2, destination3);
 					m_PathQueue.Enqueue(value11);
 					m_CommandBuffer.AddComponent(unfilteredChunkIndex, entity, new Target
