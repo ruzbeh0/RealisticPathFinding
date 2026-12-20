@@ -429,7 +429,9 @@ public partial class RPFTripNeededSystem : GameSystemBase
 				{
 					if (animalTargetInfo.m_Teleport)
 					{
-						m_CommandBuffer.SetComponent(animalTargetInfo.m_Animal, new CurrentBuilding
+						// HouseholdPetSpawnSystem may already have queued the removal of CurrentBuilding in the same
+						// EndFrameBarrier. SetComponent on a missing component corrupts the chunk; AddComponent does not.
+						m_CommandBuffer.AddComponent(animalTargetInfo.m_Animal, new CurrentBuilding
 						{
 							m_CurrentBuilding = animalTargetInfo.m_Target
 						});

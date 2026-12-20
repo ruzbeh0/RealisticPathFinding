@@ -91,9 +91,11 @@ namespace RealisticPathFinding
             updateSystem.UpdateAt<RealisticPathFinding.Systems.TaxiStandCrowdingSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<RealisticPathFinding.Systems.CarCongestionEwmaSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<RealisticPathFinding.Systems.BicycleOwnerLimiterSystem>(SystemUpdatePhase.GameSimulation);
-            updateSystem.UpdateAt<RealisticPathFinding.Systems.RPFTripNeededSystem>(SystemUpdatePhase.GameSimulation);
+            // Anchor the replacements to the systems they replace: with the same interval they inherit the vanilla
+            // update offset. UpdateAt takes a new automatic slot, which also moves other vanilla interval-16 systems.
+            updateSystem.UpdateAfter<RealisticPathFinding.Systems.RPFTripNeededSystem, Game.Simulation.TripNeededSystem>(SystemUpdatePhase.GameSimulation);
             //if(!realisticTripsMod) 
-            updateSystem.UpdateAt<RealisticPathFinding.Systems.RPFResourceBuyerSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<RealisticPathFinding.Systems.RPFResourceBuyerSystem, Game.Simulation.ResourceBuyerSystem>(SystemUpdatePhase.GameSimulation);
 
 
         }
