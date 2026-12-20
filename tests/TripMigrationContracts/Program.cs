@@ -71,6 +71,12 @@ Check(execute.Any(i => i.Code == OpCodes.Stfld && i.Member is FieldInfo f && f.N
 Check(pets.Any(i => i.Member is MethodInfo m && m.Name == "GetOverlayDistrict") &&
     pets.Any(i => i.Member is FieldInfo f && f.Name == "m_RideBuildings"),
     "Pet trip eligibility honors leisure districts and ride venues.");
+Type petJob = system.GetNestedType("PetTargetJob", BindingFlags.NonPublic);
+bool WritesCurrentBuilding(Instruction i, string name) => i.Member is MethodInfo m && m.Name == name && m.IsGenericMethod &&
+    m.GetGenericArguments().Any(t => t.FullName == "Game.Citizens.CurrentBuilding");
+List<Instruction> petTargets = Il.Read(petJob.GetMethods(all).Single(m => m.Name == "Execute"));
+Check(petTargets.Any(i => WritesCurrentBuilding(i, "AddComponent")) && !petTargets.Any(i => WritesCurrentBuilding(i, "SetComponent")),
+    "A pet teleport survives CurrentBuilding having been removed earlier in the same command buffer.");
 Check(update.Any(i => i.Member is MethodInfo m && m.Name == "IsGameLoading" && m.DeclaringType?.Name == "SimulationGuard"),
     "RPF's existing load guard is retained.");
 Type buyer = mod.GetType("RealisticPathFinding.Systems.RPFResourceBuyerSystem", true).GetNestedType("HandleBuyersJob", BindingFlags.NonPublic);
